@@ -4,25 +4,21 @@ import android.accessibilityservice.AccessibilityService;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
-import android.app.AppOpsManager;
-import android.app.usage.UsageEvents;
-import android.app.usage.UsageStatsManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
-import android.os.Process;
+import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextPaint;
@@ -32,33 +28,29 @@ import android.view.*;
 import android.view.animation.DecelerateInterpolator;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import java.io.IOException;
 import java.util.*;
 
 /**
  * The edge handle: an invisible strip on the right edge of the screen, for the right thumb, over every app (needs
- * "Display over other apps"). Slide in from it and keep the thumb down: a wheel of recent apps (needs "Usage access") opens
- * around where it came in, like Blender's pie menus. The app in the thumb's direction grows; let go to switch to it,
- * or let go back in the middle to switch to none. Straight in is free: pull a little and let go to go back, or on
- * beyond the wheel's arc to go home (both through the Back accessibility service). Tap the handle: the same wheel
- * stays open, tap an app. Hold the handle, then move it up or down the edge.
+ * "Display over other apps"). Slide in from it and keep the thumb down: the picker opens (see Picker). Above the
+ * thumb, Android's recent apps that are not on the first home page; below it, that page; straight in, back
+ * and then home (through the Back accessibility service). Let go on an app to switch to it. Tap the handle: the
+ * picker stays open, tap an app. Hold the handle, then move it up or down the edge.
  * A slide in from the right edge is also Android's back gesture, which would take the touch away from us. So the
  * handle keeps back off its own short strip of the edge (gesture exclusion); back works everywhere else on both edges.
  */
 class Edge {
-    /** Where the apps go on the wheel, newest first, in degrees (0 = right, 90 = up): above and below straight in. */
-    static final int[] SLOTS = {150, 210, 120, 240, 90, 270};
-    static final int BACK = 180, BACK_LIT = -2, HOME_LIT = -3;   // straight in: back once pulled far enough, then home
+    static final int BACK_LIT = -2, HOME_LIT = -3;  // straight in: back once pulled in a little, then home
     static final int DARK = 0x202124;
     final Launcher l;
     Context c;                   // window context for our overlay windows: they live on when the launcher is behind
     WindowManager wm;
     Handle handle;
-    Wheel wheel;                 // the recent apps, while open
+    Picker picker;               // while open
     final OnBackInvokedCallback back = () -> close(true);
 
     Edge(Launcher l) { this.l = l; }
-
-    static double off(double a, int b) { return Math.abs(((a - b) % 360 + 540) % 360 - 180); }   // degrees apart
 
     boolean wanted() { return l.prefs.getBoolean("edge", true); }
 
@@ -114,186 +106,212 @@ class Edge {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
-    /** Recently used apps, newest first, without the one on screen. Null without usage access. */
+    /**
+     * The apps in Android's recent apps, newest first, as its recents screen has them: one swiped away there is gone
+     * here too. Without the one on screen and without home. Android keeps that list to itself and the recents screen,
+     * except in its dump (what `adb shell dumpsys activity recents` prints), which an app may read with the DUMP and
+     * PACKAGE_USAGE_STATS permissions; only adb can grant those (install.sh does). Null without them.
+     */
     List<Launcher.App> recent() {
-        AppOpsManager ops = l.getSystemService(AppOpsManager.class);
-        int mode = ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), l.getPackageName());
-        if (mode != AppOpsManager.MODE_ALLOWED && !(mode == AppOpsManager.MODE_DEFAULT
-                && l.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS") == PackageManager.PERMISSION_GRANTED))
-            return null;
-        LinkedHashSet<String> used = new LinkedHashSet<>();   // oldest first
-        String front = null;                                   // resumed and not paused since: on screen now
-        long now = System.currentTimeMillis();
-        UsageEvents events = l.getSystemService(UsageStatsManager.class).queryEvents(now - 3 * 24 * 3600_000L, now);
-        UsageEvents.Event e = new UsageEvents.Event();
-        while (events.getNextEvent(e)) {
-            String p = e.getPackageName();
-            if (e.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) {
-                used.remove(p);
-                used.add(p);
-                front = p;
-            } else if (e.getEventType() == UsageEvents.Event.ACTIVITY_PAUSED && p.equals(front)) front = null;
+        String dump;
+        try {
+            Process p = new ProcessBuilder("dumpsys", "activity", "recents").redirectErrorStream(true).start();
+            dump = new String(p.getInputStream().readAllBytes());   // a few ms
+        } catch (IOException e) {
+            dump = "";
         }
+        if (!dump.contains("RECENT TASKS")) return null;   // "Permission Denial: can't dump ActivityManager ..."
         Map<String, Launcher.App> byPackage = new HashMap<>();
         for (Launcher.App a : l.sorted) byPackage.putIfAbsent(a.info.getComponentName().getPackageName(), a);
-        List<String> newest = new ArrayList<>(used);
-        Collections.reverse(newest);
-        List<Launcher.App> out = new ArrayList<>();
-        for (String p : newest) {
-            Launcher.App a = byPackage.get(p);   // only apps with an icon to open: not the launcher, not Android itself
-            if (a != null && !p.equals(front) && !p.equals(l.getPackageName()) && out.size() < SLOTS.length) out.add(a);
+        // "  * Recent #0: Task{b79a369 #12 type=standard A=10170:com.google.android.deskclock}", newest first. Then,
+        // among its lines, "intent={... flg=0x10000000 ...}" and "mActivityComponent=com.google.android.deskclock/..."
+        LinkedHashSet<Launcher.App> out = new LinkedHashSet<>();
+        boolean task = false, front = false, hidden = false;
+        for (String line : dump.split("\n")) {
+            line = line.trim();
+            if (line.startsWith("* Recent #")) {
+                task = line.contains(" type=standard ");   // not home, not the recents screen
+                front = line.startsWith("* Recent #0:");    // the newest: an app here is the one on screen
+                hidden = false;
+            } else if (task && line.startsWith("intent={")) {   // hidden from the recents screen, as there
+                int f = line.indexOf(" flg=0x");
+                hidden = f >= 0 && (Long.parseLong(line.substring(f + 7).split("[ }]")[0], 16)
+                        & Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0;
+            } else if (task && line.startsWith("mActivityComponent=")) {
+                task = false;
+                Launcher.App a = byPackage.get(line.substring(19).split("/")[0]);   // apps with an icon to open
+                if (!front && !hidden && a != null) out.add(a);
+            }
         }
-        return out;
+        return new ArrayList<>(out);
     }
 
-    /** Opens the wheel around where the thumb came in (x, y). held: it is still down, and picks where it lets go. */
+    /** Opens the picker where the thumb came in (x, y). held: it is still down, and picks where it lets go. */
     void open(float x, float y, boolean held) {
-        if (wheel != null || handle == null) return;
+        if (picker != null || handle == null) return;
         List<Launcher.App> recent = recent();
-        Log.i("uchikado", "edge: " + (recent == null ? "no usage access" : recent.size() + " recent app(s)"));
-        Wheel w = wheel = new Wheel(recent, x, y, held);
-        wm.addView(w, w.lp);
+        Log.i("uchikado", "edge: " + (recent == null ? "no recent apps: no DUMP permission" : recent.size() + " recent app(s)"));
+        Picker p = picker = new Picker(recent, x, y, held);
+        wm.addView(p, p.lp);
         if (!held) {   // tapped: it stays open, and back closes it
-            OnBackInvokedDispatcher d = w.findOnBackInvokedDispatcher();
+            OnBackInvokedDispatcher d = p.findOnBackInvokedDispatcher();
             if (d != null) d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
         }
-        w.fadeTo(1, null);
+        p.fadeTo(1, null);
     }
 
     void close(boolean animate) {
-        if (wheel == null) return;
-        Wheel w = wheel;
-        wheel = null;
-        if (!w.held) {
-            OnBackInvokedDispatcher d = w.findOnBackInvokedDispatcher();
+        if (picker == null) return;
+        Picker p = picker;
+        picker = null;
+        if (!p.held) {
+            OnBackInvokedDispatcher d = p.findOnBackInvokedDispatcher();
             if (d != null) d.unregisterOnBackInvokedCallback(back);
         }
         if (animate) {
-            w.lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-            wm.updateViewLayout(w, w.lp);   // while it fades, it takes no touches and gives the focus back
-            w.fadeTo(0, () -> wm.removeView(w));
+            p.lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            wm.updateViewLayout(p, p.lp);   // while it fades, it takes no touches and gives the focus back
+            p.fadeTo(0, () -> wm.removeView(p));
         } else {
-            if (w.fade != null) w.fade.cancel();
-            wm.removeView(w);
+            if (p.fade != null) p.fade.cancel();
+            wm.removeView(p);
         }
     }
 
     /**
-     * The recent apps on the left half of a wheel, one every 30°, around the point where the thumb came in from the
-     * edge: the newest just above straight in, the next just below, older ones further out. Straight in stays free:
-     * pulled in a little there, it is back; on beyond the arc of icons, home. As in Blender's pie menus, the app
-     * in the thumb's direction from the middle is lit, however far the thumb goes; in the middle, none is. The lit app
-     * grows, slowly. Opened by a tap, it stays open: touch an app, or start in the middle and aim; let go to switch to
-     * it. Elsewhere, or back, closes it.
+     * What a slide in from the handle opens, at the height where the thumb came in. Straight in, a row kept free, tall
+     * enough that a quick, sloppy pull stays in it: back once the thumb came in a little, home further in. Above it, a
+     * column at the edge: Android's recent apps (see recent()) that are not on the first home page, the newest nearest.
+     * Below it, that first home page, from the row down and from the edge in: its apps where they are on the home
+     * screen and as big, but tight together, and without its empty rows and columns at the sides. The app under the finger grows, slowly; let go on it
+     * to switch to it. Opened by a tap, it stays open: tap an app. Elsewhere, or back, closes it.
      */
-    class Wheel extends View {
-        final List<Launcher.App> apps;   // null: no usage access, and one item that asks for it instead
+    class Picker extends View {
         final boolean held;              // the thumb that opened it is still down, on the handle
+        final boolean blind;             // not allowed to read Android's recent apps
         final WindowManager.LayoutParams lp;
-        final float r = l.dp(120), hub = l.dp(36), cx, cy;   // radius of the icons and of the middle; the middle
-        final float glowR = r + l.dp(120);                     // the glow
-        final float x0, y0, backAt = l.dp(40), homeAt = r + l.dp(32);   // where the thumb came in; back after coming
-                                                                        // in this far; home this far from the middle,
-                                                                        // beyond the icons
+        final float x0, cx, cy;          // where the thumb came in; the middle of the column, and of the row
+        final float row = l.dp(44), cell = l.dp(56);   // the row's half height; the column's icons, one each cell
+        final float backAt = l.dp(40), homeAt = l.dp(192);   // back once the thumb came in this far; home this far in
+        final List<Item> items = new ArrayList<>();
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG), glow = new Paint(Paint.ANTI_ALIAS_FLAG);
         final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final Path arrow = new Path();
         final int[] at = new int[2];
-        final float[] grow;     // each app: 0 resting .. 1 lit, easing toward where it is going
-        long frame = SystemClock.uptimeMillis();   // the last one drawn, to ease by time
-        Drawable gear;          // the icon that asks for usage access
-        boolean aiming = true;  // this touch picks by direction from the middle, else by the icon under the finger
-        int lit = -1;           // the app picked if the finger lets go now, or BACK_LIT, HOME_LIT
-        float pull;             // straight in: 0 .. 1 how far toward back
+        int lit = -1;           // the item picked if the finger lets go now, or BACK_LIT, HOME_LIT
+        float pull;             // in the row: 0 .. 1 how far toward back
         float shown;            // 0 closed .. 1 open
+        long frame = SystemClock.uptimeMillis();   // the last one drawn, to ease by time
         ValueAnimator fade;
 
-        /** x, y: screen point where the thumb came in. The wheel goes as close to it as the screen allows. */
-        Wheel(List<Launcher.App> apps, float x, float y, boolean held) {
+        /** An app on screen: its middle, its cell (where a finger picks it) and its icon's size. */
+        class Item {
+            final Launcher.App app;
+            final Drawable icon;
+            final float x, y, w, h, size;
+            float grow;   // 0 resting .. 1 lit, easing toward where it is going
+
+            Item(Launcher.App app, float x, float y, float w, float h, float size) {
+                this.app = app;
+                this.icon = app.icon();
+                this.x = x;
+                this.y = y;
+                this.w = w;
+                this.h = h;
+                this.size = size;
+            }
+        }
+
+        /** recent: null if not allowed. x, y: screen point where the thumb came in. */
+        Picker(List<Launcher.App> recent, float x, float y, boolean held) {
             super(c);
-            this.apps = apps;
             this.held = held;
+            blind = recent == null;
             x0 = x;
-            y0 = y;
-            grow = new float[count()];
             WindowMetrics m = wm.getCurrentWindowMetrics();
             Rect b = m.getBounds();
             Insets bars = m.getWindowInsets().getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            float reach = r + l.dp(40), top = b.top + bars.top + reach, bottom = b.bottom - bars.bottom - reach;
-            cx = b.right - hub;   // the middle touches the edge, under the thumb
-            cy = top > bottom ? (top + bottom) / 2 : Math.max(top, Math.min(bottom, y));
-            // the glow: dark under the icons, then fading out smoothly (smoothstep), from near black to a cool navy
+            float top = b.top + bars.top + l.dp(8), bottom = b.bottom - bars.bottom - l.dp(8);
+            cx = b.right - cell / 2 - l.dp(8);
+            cy = y;   // the row is always where the thumb is: it starts in it
+            float iy = cy - row - cell / 2;   // above: up the edge from the row, as many as fit
+            Set<String> first = new HashSet<>(l.slots.subList(0, Math.min(Launcher.PER, l.slots.size())));
+            if (recent != null) for (Launcher.App a : recent) {
+                if (iy - cell / 2 < top) break;
+                if (first.contains(a.key)) continue;   // below, on the first home page
+                items.add(new Item(a, cx, iy, cell, cell, cell * .82f));
+                iy -= cell;
+            }
+            // below: the first home page. Only the rows and columns from its first app to its last, each way
+            int r0 = Launcher.ROWS, r1 = -1, c0 = Launcher.COLS, c1 = -1;
+            for (int s = 0; s < Launcher.PER; s++) if (l.appAt(s) != null) {
+                r0 = Math.min(r0, s / Launcher.COLS);
+                r1 = Math.max(r1, s / Launcher.COLS);
+                c0 = Math.min(c0, s % Launcher.COLS);
+                c1 = Math.max(c1, s % Launcher.COLS);
+            }
+            // its icons as big as the home screen has them on this screen (see Home), but tight together, as far
+            // apart across as down; smaller if they need be to fit
+            float w = b.width() - bars.left - bars.right, h = b.height() - bars.top - bars.bottom;
+            float cw = w / (w >= l.dp(600) && h >= l.dp(500) ? 2 : 1) / Launcher.COLS, ch = (h - l.dp(40)) / Launcher.ROWS;
+            float gap = l.dp(10), size = Math.min(l.iconSize, Math.min(cw * .75f, ch * (l.names ? .6f : .75f)));
+            float g = Math.min(size + gap, (bottom - cy - row) / (r1 - r0 + 1));   // a cell
+            size = Math.min(size, g - gap);
+            float left = cx + g / 2 - (c1 - c0 + 1) * g;   // its last column under the column above
+            if (size >= l.dp(24)) for (int s = 0; s < Launcher.PER; s++) {   // too low for it, else
+                Launcher.App a = l.appAt(s);
+                if (a != null) items.add(new Item(a, left + (s % Launcher.COLS - c0 + .5f) * g,
+                        cy + row + (s / Launcher.COLS - r0 + .5f) * g, g, g, size));
+            }
+            // the glow: dark at the edge, fading out smoothly (smoothstep) past the icons, from near black to navy
+            float to = Math.min(left, cx - cell) - l.dp(240);
             int[] colors = new int[12];
             float[] stops = new float[12];
             for (int i = 0; i < 12; i++) {
-                float t = i / 11f, f = Math.max(0, Math.min(1, (t - .35f) / .65f)), a = .88f * (1 - f * f * (3 - 2 * f));
+                float t = i / 11f, f = Math.max(0, Math.min(1, (t - .3f) / .7f)), a = .85f * (1 - f * f * (3 - 2 * f));
                 stops[i] = t;
                 colors[i] = Math.round(a * 255) << 24 | Math.round(6 + 10 * t) << 16 | Math.round(8 + 14 * t) << 8
                         | Math.round(16 + 30 * t);
             }
-            glow.setShader(new RadialGradient(cx, cy, glowR, colors, stops, Shader.TileMode.CLAMP));
-            // held: the touch stays with the handle, and the focus with the app below. Tapped: it takes both
-            lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, held
-                    ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE : 0,
-                    PixelFormat.TRANSLUCENT);
+            glow.setShader(new LinearGradient(b.right, 0, to, 0, colors, stops, Shader.TileMode.CLAMP));
+            // held: the thumb's touch stays with the handle, and the focus with the app below. Tapped: it takes both.
+            // Held, it still takes other touches (and drops them): Android shows an overlay that lets touches through
+            // at most 80% opaque, and the icons would look faded
+            lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    held ? WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE : 0, PixelFormat.TRANSLUCENT);
             lp.setFitInsetsTypes(0);   // the whole screen
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-            lp.setTitle("uchikado wheel");
+            lp.setTitle("uchikado picker");
             text.setColor(Color.WHITE);
             text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, getResources().getDisplayMetrics()));
             text.setTextAlign(Paint.Align.CENTER);
-            if (apps == null) {
-                gear = c.getDrawable(android.R.drawable.ic_menu_preferences);
-                gear.setBounds(0, 0, l.iconSize, l.iconSize);
-            }
         }
 
-        int count() { return apps == null ? 1 : apps.size(); }
-
-        Drawable icon(int i) { return apps == null ? gear : apps.get(i).icon(); }
-
-        float slotX(int i, float radius) { return cx + radius * (float) Math.cos(Math.toRadians(SLOTS[i])); }
-
-        float slotY(int i, float radius) { return cy - radius * (float) Math.sin(Math.toRadians(SLOTS[i])); }
-
-        /** The app in the direction of x, y from the middle (screen coordinates), at most 45° off, or -1. Straight in
-         *  (held only): the back arrow as soon as the thumb moves in, back once it came in backAt (pull on the way),
-         *  home once homeAt from the middle. */
-        int aim(float x, float y) {
+        /** What the finger at x, y (screen coordinates) picks: an item, BACK_LIT, HOME_LIT or -1. In the row (held
+         *  only): no app; back once the thumb came in backAt (pull on the way), home once homeAt in. */
+        int pick(float x, float y) {
             pull = 0;
-            double d = Math.hypot(x - cx, y - cy), a = Math.toDegrees(Math.atan2(cy - y, x - cx));
-            float in = x0 - x;   // how far the thumb came in from the edge
-            if (d < hub) {       // in the middle: no app yet, but straight in (within 45°) already shows back
-                if (!held || in <= 0 || Math.abs(y - y0) > in) return -1;
-            } else {
-                double best = held ? off(a, BACK) : 45;
-                int pick = held && best < 45 ? BACK_LIT : -1;
-                for (int i = 0; i < count(); i++)
-                    if (off(a, SLOTS[i]) < best) {
-                        best = off(a, SLOTS[i]);
-                        pick = i;
-                    }
-                if (pick != BACK_LIT) return pick;
+            if (held && Math.abs(y - cy) < row) {
+                pull = Math.max(0, Math.min(1, (x0 - x) / backAt));
+                return pull < 1 ? -1 : cx - x >= homeAt ? HOME_LIT : BACK_LIT;
             }
-            pull = Math.max(0, Math.min(1, in / backAt));
-            return pull < 1 ? -1 : d >= homeAt ? HOME_LIT : BACK_LIT;
-        }
-
-        /** The app under x, y, or -1. */
-        int under(float x, float y) {
-            for (int i = 0; i < count(); i++) if (Math.hypot(x - slotX(i, r), y - slotY(i, r)) < l.dp(40)) return i;
+            for (int i = 0; i < items.size(); i++) {
+                Item t = items.get(i);
+                if (Math.abs(x - t.x) <= t.w / 2 && Math.abs(y - t.y) <= t.h / 2) return i;
+            }
             return -1;
         }
 
-        /** The finger is at x, y (screen coordinates): light the app it picks. */
+        /** The finger is at x, y (screen coordinates): light what it picks. */
         void track(float x, float y) {
             float was = pull;
-            int i = aiming ? aim(x, y) : under(x, y);
+            int i = pick(x, y);
             if (pull != was) invalidate();
             if (i == lit) return;
             lit = i;
-            if (i != -1 && handle != null) handle.performHapticFeedback(i == HOME_LIT
-                    ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.CLOCK_TICK);
+            if (i != -1 && handle != null) handle.performHapticFeedback(i >= 0 ? HapticFeedbackConstants.CLOCK_TICK
+                    : Build.VERSION.SDK_INT >= 34 ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE   // back, home:
+                    : HapticFeedbackConstants.VIRTUAL_KEY);                                             // felt, light
             invalidate();
         }
 
@@ -306,34 +324,29 @@ class Edge {
                 close(true);
                 goHome();
             } else if (lit < 0) close(true);
-            else if (apps == null) {
-                close(false);
-                settings(Settings.ACTION_USAGE_ACCESS_SETTINGS);
-            } else {
-                Launcher.App a = apps.get(lit);
-                Log.i("uchikado", "edge: switch to " + a.label);
+            else {
+                Item t = items.get(lit);
+                Log.i("uchikado", "edge: switch to " + t.app.label);
                 getLocationOnScreen(at);
-                int x = (int) slotX(lit, r) - at[0], y = (int) slotY(lit, r) - at[1], s = l.dp(32);
-                l.launch(a, this, new Rect(x - s, y - s, x + s, y + s));   // grows from the icon
+                int x = (int) t.x - at[0], y = (int) t.y - at[1], s = (int) (t.size / 2);
+                l.launch(t.app, this, new Rect(x - s, y - s, x + s, y + s));   // grows from the icon
                 close(true);
             }
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {   // opened by a tap: the next touches are its own
-            float x = e.getRawX(), y = e.getRawY();
+            if (held) return true;   // the thumb's are the handle's; others, while it is down, do nothing
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    aiming = Math.hypot(x - cx, y - cy) < hub;   // from the middle: aim, as when sliding in
-                    track(x, y);
-                    break;
                 case MotionEvent.ACTION_MOVE:
-                    track(x, y);
+                    track(e.getRawX(), e.getRawY());
                     break;
                 case MotionEvent.ACTION_UP:
                     release();   // on no app: closes
                     break;
                 case MotionEvent.ACTION_CANCEL:
-                    track(cx, cy);
+                    lit = -1;
+                    invalidate();
             }
             return true;
         }
@@ -363,38 +376,35 @@ class Edge {
         @Override protected void onDraw(Canvas cv) {
             getLocationOnScreen(at);
             cv.translate(-at[0], -at[1]);   // from here on, screen coordinates, as for touches
-            int n = count();
             glow.setAlpha((int) (shown * 255));
-            cv.drawCircle(cx, cy, glowR * (.75f + .25f * shown), glow);
+            cv.drawPaint(glow);
             // the lit app grows and the others shrink back, slowly: eased by time, ~90 ms to get 2/3 of the way
             long now = SystemClock.uptimeMillis(), dt = Math.max(1, Math.min(32, now - frame));
             frame = now;
             float k = 1 - (float) Math.exp(-dt / 90.0);
             boolean easing = false;
-            for (int i = 0; i < n; i++) {
+            for (int i = 0; i < items.size(); i++) {
+                Item t = items.get(i);
                 float to = i == lit ? 1 : 0;
-                grow[i] += (to - grow[i]) * k;
-                if (Math.abs(to - grow[i]) < .004f) grow[i] = to;
+                t.grow += (to - t.grow) * k;
+                if (Math.abs(to - t.grow) < .004f) t.grow = to;
                 else easing = true;
             }
             if (easing) postInvalidateOnAnimation();
-            float rr = r * (.6f + .4f * shown);   // the icons spread out from the middle as it opens
-            for (int i = 0; i < n; i++) {
-                float g = grow[i] * grow[i] * (3 - 2 * grow[i]);   // smooth at both ends
-                float s = (l.dp(46) + l.dp(22) * g) * (.7f + .3f * shown), out = l.dp(10) * g;   // and moves out a bit
-                float x = slotX(i, rr + out), y = slotY(i, rr + out);
-                Drawable d = icon(i);
-                d.setAlpha((int) (shown * 255));
-                cv.save();
-                cv.translate(x - s / 2, y - s / 2);
-                cv.scale(s / l.iconSize, s / l.iconSize);
-                d.draw(cv);
-                cv.restore();
-                d.setAlpha(255);   // the home screen draws the same icon
+            for (int i = 0; i < items.size(); i++) if (i != lit) drawItem(cv, items.get(i));
+            if (blind) {   // where the recent apps would be: what allows them
+                String label = "For recent apps, run install.sh";
+                float w = text.measureText(label) + l.dp(28), h = l.dp(36), y = cy - row - cell / 2;
+                float x = Math.max(w / 2 + l.dp(8), cx + cell / 2 - w / 2);
+                paint.setColor((int) (.9f * shown * 255) << 24 | DARK);
+                cv.drawRoundRect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, h / 2, h / 2, paint);
+                text.setAlpha((int) (shown * 255));
+                cv.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text);
             }
-            if (pull > 0) {   // straight in: an arrow that comes out and grows as the thumb pulls. Beyond the arc: home
+            if (lit >= 0) drawItem(cv, items.get(lit));   // on top of its neighbours as it grows
+            if (pull > 0) {   // the row: an arrow that comes out and grows as the thumb pulls in. Further in: home
                 boolean armed = lit == BACK_LIT || lit == HOME_LIT;
-                float p = armed ? 1 : pull, x = cx - hub - (rr - hub) * p, h = l.dp(9 + 9 * p);
+                float p = armed ? 1 : pull, x = cx - l.dp(36) - l.dp(84) * p, h = l.dp(9 + 9 * p);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(white(armed ? .22f : .1f * p));
                 cv.drawCircle(x, cy, h * 1.6f, paint);
@@ -420,25 +430,25 @@ class Edge {
                 cv.drawPath(arrow, paint);
                 paint.setStyle(Paint.Style.FILL);
             }
-            // what the wheel is missing, if anything
-            String label = apps == null ? "Allow usage access" : n == 0 ? "No recent apps" : null;
-            if (label == null) return;
-            double a = Math.toRadians(SLOTS[0]);
-            float w = text.measureText(label) + l.dp(28), h = l.dp(36);
-            float d = (n == 0 ? hub + l.dp(12) : rr + l.dp(44))
-                    + (float) (Math.abs(Math.cos(a)) * w / 2 + Math.abs(Math.sin(a)) * h / 2);
-            float x = cx + d * (float) Math.cos(a), y = cy - d * (float) Math.sin(a);
-            x = Math.max(w / 2 + l.dp(8), Math.min(cx + hub - w / 2 - l.dp(8), x));   // on screen
-            paint.setColor((int) (.9f * shown * 255) << 24 | DARK);
-            cv.drawRoundRect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, h / 2, h / 2, paint);
-            text.setAlpha((int) (shown * 255));
-            cv.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text);
+        }
+
+        /** An icon in its cell, coming in from the edge as the picker opens; growing as it is lit. */
+        void drawItem(Canvas cv, Item t) {
+            float g = t.grow * t.grow * (3 - 2 * t.grow);   // smooth at both ends
+            float s = t.size * (1 + .3f * g) * (.8f + .2f * shown), x = t.x + (1 - shown) * l.dp(24);
+            t.icon.setAlpha((int) (shown * 255));
+            cv.save();
+            cv.translate(x - s / 2, t.y - s / 2);
+            cv.scale(s / l.iconSize, s / l.iconSize);
+            t.icon.draw(cv);
+            cv.restore();
+            t.icon.setAlpha(255);   // the home screen draws the same icon
         }
     }
 
     /**
      * The handle: an invisible strip at the edge, a window of its own; everywhere else, touches go to the app below.
-     * On the strip, it keeps Android's back gesture off, so that a slide in from it opens the wheel instead. 200 dp
+     * On the strip, it keeps Android's back gesture off, so that a slide in from it opens the picker instead. 200 dp
      * tall: the most of an edge Android lets an app keep back off.
      */
     class Handle extends View {
@@ -470,7 +480,7 @@ class Edge {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             float x = e.getRawX(), y = e.getRawY();
-            boolean still = Math.hypot(x - x0, y - y0) <= l.slop, sliding = wheel != null && wheel.held;
+            boolean still = Math.hypot(x - x0, y - y0) <= l.slop, sliding = picker != null && picker.held;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     x0 = x;
@@ -481,11 +491,11 @@ class Edge {
                     break;
                 case MotionEvent.ACTION_MOVE:
                     if (moving) moveTo(startY + y - y0);
-                    else if (sliding) wheel.track(x, y);
-                    else if (!still) {   // slid in (any way): the wheel opens around where the thumb came in
+                    else if (sliding) picker.track(x, y);
+                    else if (!still) {   // slid in (any way): the picker opens where the thumb came in
                         removeCallbacks(hold);
                         open(x0, y0, true);
-                        if (wheel != null) wheel.track(x, y);
+                        if (picker != null) picker.track(x, y);
                     }
                     break;
                 case MotionEvent.ACTION_UP:
@@ -493,9 +503,9 @@ class Edge {
                     removeCallbacks(hold);
                     boolean up = e.getActionMasked() == MotionEvent.ACTION_UP;
                     if (moving) l.prefs.edit().putFloat("edgeY", lp.y / getResources().getDisplayMetrics().density).apply();
-                    else if (sliding && up) wheel.release();
+                    else if (sliding && up) picker.release();
                     else if (sliding) close(true);
-                    else if (up && still) open(x0, y0, false);   // a tap: the wheel stays open
+                    else if (up && still) open(x0, y0, false);   // a tap: the picker stays open
                     moving = false;
             }
             return true;

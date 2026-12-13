@@ -11,9 +11,9 @@ A minimal Android home screen for phones and foldables, built from the command l
 - **Home**: pages of apps, two side by side when unfolded. Hold an empty spot for its settings.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
-- **Edge handle**, at the right edge over every app: slide in and keep your thumb down, and a wheel of recent apps opens. Point at one and let go to switch to it. Straight in is back; keep going beyond the wheel's arc for home. Tap the handle to keep the wheel open; hold it to move it.
+- **Edge handle**, at the right edge over every app: slide in and keep your thumb down: recent apps above it, your first home page below. Let go on one to switch to it. Straight in is back; keep going for home. Tap the handle to keep it open; hold it to move it.
 
-The handle keeps Android's back gesture off its own short strip of the edge; back works everywhere else. It needs *Display over other apps*, *Usage access* and the *Uchikado back* accessibility service, which only presses back and home (Android allows that only from an accessibility service). `install.sh` turns all three on. Apps that hide overlays, like Settings and Files, show no handle.
+The handle keeps Android's back gesture off its own short strip of the edge; back works everywhere else. It needs *Display over other apps*, the *Uchikado back* accessibility service, which only presses back and home (Android allows that only from an accessibility service), and two permissions only adb can grant, to read Android's recent apps. `install.sh` turns them all on. Apps that hide overlays, like Settings and Files, show no handle.
 
 ## Install on your phone
 

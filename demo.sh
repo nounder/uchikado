@@ -123,11 +123,13 @@ J=${JAVA_HOME:-$T/jdk}; [ -d "$J/Contents/Home" ] && J=$J/Contents/Home
 wait $booting
 echo "emulator ready after $(($(date +%s) - start))s"
 
-# --- install them, with a fixed home screen and the edge handle's two permissions
+# --- install them, with a fixed home screen and the edge handle's permissions
 $adb install -r build/uchikado.apk > /dev/null
 $adb install -r build/demo-app/demo.apk > /dev/null
 $adb shell appops set app.uchikado SYSTEM_ALERT_WINDOW allow   # "Display over other apps"
-$adb shell appops set app.uchikado GET_USAGE_STATS allow       # "Usage access"
+$adb shell appops set app.uchikado GET_USAGE_STATS allow       # Android's recent apps: the next three
+$adb shell pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS
+$adb shell pm grant app.uchikado android.permission.DUMP
 $adb shell settings put secure enabled_accessibility_services app.uchikado/app.uchikado.Back   # its back
 $adb shell settings put secure accessibility_enabled 1
 { # home screen: 8 apps on page 1, 4 on page 2 (slot = page * 35 + row * 5 + column)
@@ -216,35 +218,37 @@ drag 324 494 20 494 12 folded-drag                  # hold Photos at the left ed
 stop folded
 
 # the edge handle (right edge, 1017-1080 x 784-1309 here): use a few apps, then switch between them from the edge.
-# The wheel's middle is at 985,1046; its apps 315 px away: newest at 713,888 (up and in), the next at 713,1204 (down
-# and in). Straight in: back once 105 px in (40 dp), home beyond the arc (left of 586). (Files hides other apps' overlays,
-# as Settings does: no handle over it.)
+# Slid in at y 1046, the picker keeps a row free there, 931-1161. Above it, at the edge, a column of recent apps not
+# on the home screen, 147 px each: the newest, Files, at 985,857. Below it, the first home page in tight 173 px cells
+# from 206,1161: Calendar at 466,1248. In the row: back once 105 px in (40 dp), home left of 481.
+# (Files hides other apps' overlays, as Settings does: no handle over it.)
 for c in com.google.android.calendar/com.android.calendar.AllInOneActivity \
          com.google.android.documentsui/com.android.documentsui.LauncherActivity \
          com.google.android.deskclock/com.android.deskclock.DeskClock; do sh am start -W -n $c > /dev/null; done
 record 540x1046 edge
-sh input motionevent DOWN 1070 1046                 # slide in from the handle, down and in, and keep the finger down:
-for p in "1040 1062" "990 1092" "930 1130" "870 1170" "820 1200" "818 1202"; do sh input motionevent MOVE $p; done
-sleep 0.6; shot edge-wheel; wheel=$(sh dumpsys window windows | grep -m1 'uchikado wheel')   # Calendar grows
-sh input motionevent UP 818 1202; until_shown calendar; picked=$(focus)   # let go: Calendar
+sh input motionevent DOWN 1070 1046                 # slide in from the handle, down into the home page, finger down:
+for p in "1040 1056" "990 1080" "930 1120" "850 1150" "760 1190" "620 1220" "500 1240" "470 1248" "466 1248"; do
+  sh input motionevent MOVE $p; done
+sleep 0.6; shot edge-picker; picker=$(sh dumpsys window windows | grep -m1 'uchikado picker')   # Calendar grows
+sh input motionevent UP 466 1248; until_shown calendar; picked=$(focus)   # let go: Calendar
 sh input motionevent DOWN 1070 1046                 # straight in, a very little: no app, not back yet
 for x in 1045 1030 1025; do sh input motionevent MOVE $x 1046; done; sleep 0.3
 sh input motionevent UP 1025 1046; sleep 0.8; nudged=$(focus)
 sh input motionevent DOWN 1070 1046                 # straight in, far enough: the back arrow
 for x in 1040 980 900 820 740 736; do sh input motionevent MOVE $x 1046; done; sleep 0.3; shot edge-pull
 sh input motionevent UP 736 1046; until_shown deskclock; pulled=$(focus)   # let go: back to Clock
-tap 1060 1046; sleep 0.6; shot edge-tap; tapped=$(focus)   # a tap: the wheel stays open
-tap 713 888; until_shown calendar; switched=$(focus)       # tap Calendar
+tap 1060 1046; sleep 0.6; shot edge-tap; tapped=$(focus)   # a tap: the picker stays open
+tap 985 857; until_shown documentsui; switched=$(focus)    # tap Files, the newest recent app
 clock() { sh am start -W -n com.google.android.deskclock/com.android.deskclock.DeskClock > /dev/null; sleep 0.6; }
-clock                                               # Clock again (Calendar may be busy signing in)
-tap 1060 1046; sleep 0.6                            # the wheel again,
-sh input swipe 1076 1500 560 1510 200; sleep 0.8    # and back: that closes the wheel, not Clock
+clock                                               # Clock again (no handle over Files)
+tap 1060 1046; sleep 0.6                            # the picker again,
+sh input swipe 1076 1500 560 1510 200; sleep 0.8    # and back: that closes the picker, not Clock
 closed=$(focus)
 sh input motionevent DOWN 1076 1500                 # sideways from the edge below the handle: back, with its preview
 for x in 1040 980 900 820 760; do sh input motionevent MOVE $x 1505; done; sleep 0.3; shot edge-back
 sh input motionevent UP 760 1505; sleep 1.2; went_back=$(focus)   # Clock is gone
 clock
-sh input motionevent DOWN 1070 1046                 # straight in, beyond the arc: the house
+sh input motionevent DOWN 1070 1046                 # straight in, further: the house
 for x in 1040 980 900 800 700 600 500 420 416; do sh input motionevent MOVE $x 1046; done; sleep 0.3; shot edge-home
 sh input motionevent UP 416 1046; until_shown uchikado.Launcher; homed=$(focus)   # let go: home
 stop edge
@@ -270,14 +274,14 @@ check "Swipe down opened the notifications" 'echo "$shade" | grep -q Notificatio
 check "Add to home put Contacts on the home screen" '$adb shell run-as app.uchikado cat shared_prefs/Launcher.xml | grep -q contacts'
 check "Uninstall removed Demo App" '! $adb shell pm list packages | grep -q com.example.demo'
 check "Go opened Settings" '$adb logcat -d | grep -q "START u0.*cmp=com.android.settings/.Settings"'
-check "Edge handle: sliding in from it opens the wheel of recent apps, not back" '[ -n "$wheel" ] && echo "$log" | grep -qE "edge: [1-9]"'
-check "Edge handle: letting go on an app switches to it" 'echo "$picked" | grep -qE "calendar|gms"'
+check "Edge handle: sliding in from it opens the picker with Android's recent apps, not back" '[ -n "$picker" ] && echo "$log" | grep -qE "edge: [1-9]"'
+check "Edge handle: letting go on a home screen app switches to it" 'echo "$picked" | grep -qE "calendar|gms"'
 check "Edge handle: a very short pull straight in does nothing" 'echo "$nudged" | grep -qE "calendar|gms"'
 check "Edge handle: a pull straight in is back" 'echo "$log" | grep -qx "edge: back" && echo "$pulled" | grep -q deskclock'
-check "Edge handle: a pull beyond the arc is home" 'echo "$log" | grep -qx "edge: home" && echo "$homed" | grep -q uchikado.Launcher'
-check "Edge handle: a tap keeps the wheel open; tapping an app switches to it" 'echo "$tapped" | grep -q "uchikado wheel" && echo "$switched" | grep -qE "calendar|gms"'
-check "Edge handle: back still works on the rest of the edge" '! echo "$went_back" | grep -qE "deskclock|uchikado wheel"'
-check "Edge handle: back closes the wheel, not the app" 'echo "$closed" | grep -q deskclock'
+check "Edge handle: a long pull straight in is home" 'echo "$log" | grep -qx "edge: home" && echo "$homed" | grep -q uchikado.Launcher'
+check "Edge handle: a tap keeps the picker open; tapping a recent app switches to it" 'echo "$tapped" | grep -q "uchikado picker" && echo "$switched" | grep -q documentsui'
+check "Edge handle: back still works on the rest of the edge" '! echo "$went_back" | grep -qE "deskclock|uchikado picker"'
+check "Edge handle: back closes the picker, not the app" 'echo "$closed" | grep -q deskclock'
 check "All three videos recorded" '[ -s "$OUT/unfolded.mp4" ] && [ -s "$OUT/folded.mp4" ] && [ -s "$OUT/edge.mp4" ]'
 "$J/bin/java" -Djava.awt.headless=true tools/Png.java "$OUT"/*.raw   # the screenshots as half-size PNGs, all at once
 
@@ -319,10 +323,10 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Drag and fold</h2>
 <div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
 <h2>Edge handle</h2>
-<p>An invisible strip at the right edge, over every app. Slide in from it and keep the thumb down: a wheel of recent apps opens around it. The app the thumb points at grows; let go to switch to it. Straight in is free: pull a little and let go to go back, or on beyond the arc to go home. Back still works everywhere else on the edge.</p>
+<p>An invisible strip at the right edge, over every app. Slide in from it and keep the thumb down: above the thumb, Android's recent apps that are not on the home screen; below it, the first home page. The app under the thumb grows; let go to switch to it. Straight in is a free row: pull a little and let go to go back, or on past the apps to go home. Back still works everywhere else on the edge.</p>
 <div class="row four">
-<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> slide in to Calendar, a very short pull (nothing), a pull (back to Clock), tap and pick Calendar, the wheel again over Clock, back closes it, back from the edge, a pull beyond the arc (home).</figcaption></figure>
-$(fig edge-wheel "Slide in, keep the thumb down:" "recent apps above and below straight in. Calendar grows: let go to switch.")$(fig edge-pull "Straight in:" "the back arrow. Let go: back.")$(fig edge-home "Beyond the arc:" "a house. Let go: home.")$(fig edge-tap "Tap it:" "the wheel stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
+<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> slide in to Calendar, a very short pull (nothing), a pull (back to Clock), tap and pick Files, the picker again over Clock, back closes it, back from the edge, a long pull (home).</figcaption></figure>
+$(fig edge-picker "Slide in, keep the thumb down:" "recent apps above, the first home page below. Calendar grows: let go to switch.")$(fig edge-pull "Straight in:" "the back arrow. Let go: back.")$(fig edge-home "Further in:" "a house. Let go: home.")$(fig edge-tap "Tap it:" "it stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
 <pre>$log</pre>
 $([ -z "$crash" ] || echo "<h2>Crash</h2><pre>$crash</pre>")
 </main></body></html>

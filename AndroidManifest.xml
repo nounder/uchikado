@@ -5,9 +5,11 @@
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <!-- lets "Uninstall" open the system uninstall dialog -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <!-- the edge handle: drawn over other apps ("Display over other apps"), lists recently used apps ("Usage access") -->
+    <!-- the edge handle: drawn over other apps ("Display over other apps"); Android's recent apps, read from the
+         activity manager's dump, which needs both of the next two (granted by adb: install.sh) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <uses-permission android:name="android.permission.DUMP" />
     <!-- a swipe down on the home screen opens the notifications -->
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- lets us see every launchable app (Android 11+ package visibility) -->

@@ -21,9 +21,11 @@ else
 fi
 $adb install -r build/uchikado.apk
 $adb shell cmd package set-home-activity app.uchikado/.Launcher
-# the edge handle: "Display over other apps" and "Usage access" (both can be turned off again in Settings)
+# the edge handle: "Display over other apps", and Android's recent apps list, which only adb can allow
 $adb shell appops set app.uchikado SYSTEM_ALERT_WINDOW allow
 $adb shell appops set app.uchikado GET_USAGE_STATS allow
+$adb shell pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS
+$adb shell pm grant app.uchikado android.permission.DUMP
 # its back (pull straight in): the "Uchikado back" accessibility service, added to any already on
 back=app.uchikado/app.uchikado.Back
 on=$($adb shell settings get secure enabled_accessibility_services | tr -d '\r')
