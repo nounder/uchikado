@@ -33,5 +33,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- back and home from the edge handle: an accessibility service that only presses those (no config: no
+             events, no screen content). Only Android can bind to it -->
+        <service android:name=".Back" android:exported="true" android:label="Uchikado back"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

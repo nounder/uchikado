@@ -24,5 +24,14 @@ $adb shell cmd package set-home-activity app.uchikado/.Launcher
 # the edge handle: "Display over other apps" and "Usage access" (both can be turned off again in Settings)
 $adb shell appops set app.uchikado SYSTEM_ALERT_WINDOW allow
 $adb shell appops set app.uchikado GET_USAGE_STATS allow
+# its back (pull straight in): the "Uchikado back" accessibility service, added to any already on
+back=app.uchikado/app.uchikado.Back
+on=$($adb shell settings get secure enabled_accessibility_services | tr -d '\r')
+case "$on" in
+  *"$back"*) ;;
+  null | "") $adb shell settings put secure enabled_accessibility_services "$back" ;;
+  *) $adb shell settings put secure enabled_accessibility_services "$on:$back" ;;
+esac
+$adb shell settings put secure accessibility_enabled 1
 $adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null
 echo "installed: press home on the phone"
