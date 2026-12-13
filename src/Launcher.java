@@ -447,11 +447,14 @@ public class Launcher extends Activity {
 
     int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    /** The home screen, drawn directly: one page per pane, two panes (adjacent pages) on wide screens. */
+    /**
+     * The home screen, drawn directly: one page per pane, two panes (adjacent pages) on wide screens. Pages run right
+     * to left, for the right thumb: the first is on the right, unfolded too, and the next ones come in from the left.
+     */
     class Home extends View {
         int panes = 1, mode;   // mode of the current touch: 0 undecided, 1 paging, 2 vertical, 3 holding, 4 swiped
         float pw, cw, ch;      // page, cell width and cell height
-        float scroll;          // index of the leftmost visible page
+        float scroll;          // index of the rightmost visible page
         float x0, y0, scroll0, dragX, dragY;
         long flipped;
         ValueAnimator snap;
@@ -498,13 +501,15 @@ public class Launcher extends Activity {
             return (n + panes - 1) / panes * panes;
         }
 
-        float cellX(int s) { return (s / PER - scroll) * pw + s % COLS * cw; }
+        float pageX(int page) { return (panes - 1 - page + scroll) * pw; }   // its left edge
+
+        float cellX(int s) { return pageX(s / PER) + s % COLS * cw; }
 
         float cellY(int s) { return s % PER / COLS * ch; }
 
         int slotAt(float x, float y) {
-            int page = (int) Math.floor(scroll + x / pw), row = (int) (y / ch);
-            int col = Math.min(COLS - 1, (int) ((x - (page - scroll) * pw) / cw));
+            int page = (int) Math.floor(panes + scroll - x / pw), row = (int) (y / ch);
+            int col = Math.min(COLS - 1, (int) ((x - pageX(page)) / cw));
             return page < 0 || y < 0 || row >= ROWS ? -1 : page * PER + row * COLS + col;
         }
 
@@ -523,7 +528,7 @@ public class Launcher extends Activity {
             int n = pages(), on = Math.round(scroll);
             for (int i = 0; i < n; i++) {
                 paint.setAlpha(i >= on && i < on + panes ? 255 : 100);
-                c.drawCircle(getWidth() / 2f + (i - (n - 1) / 2f) * dp(16), getHeight() - dp(20), dp(3.5f), paint);
+                c.drawCircle(getWidth() / 2f + ((n - 1) / 2f - i) * dp(16), getHeight() - dp(20), dp(3.5f), paint);
             }
         }
 
@@ -565,7 +570,7 @@ public class Launcher extends Activity {
                         else notifications();
                     }
                     if (mode == 1) {
-                        scroll = scroll0 - (x - x0) / pw;
+                        scroll = scroll0 + (x - x0) / pw;   // pulled right: the pages on the left come in
                         invalidate();
                     }
                     break;
@@ -579,7 +584,7 @@ public class Launcher extends Activity {
                     if (mode == 1) {   // settle on a page (pair of pages when unfolded); a fling goes one further
                         velocity.computeCurrentVelocity(1000);
                         float v = velocity.getXVelocity(), g = scroll / panes;
-                        snapTo((int) (Math.abs(v) < dp(300) ? Math.round(g) : v < 0 ? Math.ceil(g) : Math.floor(g)) * panes);
+                        snapTo((int) (Math.abs(v) < dp(300) ? Math.round(g) : v > 0 ? Math.ceil(g) : Math.floor(g)) * panes);
                     }
             }
             return true;
@@ -603,7 +608,7 @@ public class Launcher extends Activity {
             boolean left = dragX < cw / 3, right = dragX > getWidth() - cw / 3;
             if ((left || right) && SystemClock.uptimeMillis() - flipped > 700) {   // hold at an edge to change page
                 flipped = SystemClock.uptimeMillis();
-                snapTo(Math.round(scroll / panes) * panes + (left ? -panes : panes));
+                snapTo(Math.round(scroll / panes) * panes + (left ? panes : -panes));   // the next pages are on the left
             }
             invalidate();
         }

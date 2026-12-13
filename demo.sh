@@ -152,7 +152,8 @@ $adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.
 statusbar
 
 # --- the scenario. Coordinates are pixels of this emulator: inside 2208x1840 (two pages of 5x7 cells,
-# 221x225 px, from y=70), cover screen 1080x2092 (one page, cells 216x256 px, from y=110).
+# 221x225 px, from y=70; page 1 on the right, page 2 on the left), cover screen 1080x2092 (one page, cells 216x256 px,
+# from y=110; the next page comes in from the left).
 IN=4619827259835644672 CO=4619827551948147201   # display ids: inside and cover screen
 rm -rf "$OUT" && mkdir -p "$OUT"
 sh() { $adb shell "$@"; }
@@ -178,14 +179,14 @@ drag() {   # drag from x1 y1 to x2 y2, stay there for $5 small moves (~0.2 s eac
 
 D=$IN; sleep 0.5; shot unfolded-home
 record 1104x920 unfolded
-drag 110 408 1214 408 1 drag                        # Maps, left page -> right page
+drag 1214 408 110 408 1 drag                        # Maps, page 1 (right) -> page 2 (left)
 sh input swipe 1104 1500 1104 700 150; sleep 0.7    # swipe up: search
 shot unfolded-search
 typing co; sleep 0.5; shot unfolded-search-typing
 hold 123 368; sleep 0.4; shot hold-in-search        # hold Contacts
 tap 162 724; sleep 0.5                              # Add to home
 sh input keyevent KEYCODE_BACK; sleep 0.8           # keyboard down: back home
-hold 1877 183; sleep 0.4; shot hold-on-home         # hold Phone
+hold 773 183; sleep 0.4; shot hold-on-home          # hold Phone
 sh input keyevent KEYCODE_BACK; sleep 0.4
 sh input swipe 1104 1500 1104 700 150; sleep 0.7
 typing dem; sleep 0.4; hold 123 368; sleep 0.4; shot hold-uninstall
@@ -203,15 +204,15 @@ sh input swipe 540 1000 540 1100 150; sh input swipe 540 1100 540 1000 150; slee
 short=$(($(swipes) - before))
 sh input swipe 540 700 540 1500 150; sleep 1; shot folded-notifications; shade=$(focus)   # swipe down: notifications
 sh cmd statusbar collapse; sleep 0.8
-sh input swipe 900 1200 150 1200 150; sleep 0.8     # next page
-sh input swipe 150 1200 900 1200 150; sleep 0.8     # and back
+sh input swipe 150 1200 900 1200 150; sleep 0.8     # next page, from the left
+sh input swipe 900 1200 150 1200 150; sleep 0.8     # and back
 sh input swipe 540 1600 540 800 150; sleep 0.7      # search
 sh input swipe 540 1000 540 450 300; sleep 0.8      # scroll the apps down
 sh input swipe 540 450 540 1000 300; sleep 0.8      # and up
 typing set; sleep 0.5; shot folded-search
 tap 995 1881; until_shown settings.Settings         # the keyboard's Go key opens the first result
 sh input keyevent KEYCODE_HOME; sleep 0.7
-drag 324 494 1060 494 12 folded-drag                # hold Photos at the right edge: pages turn, a new one appears
+drag 324 494 20 494 12 folded-drag                  # hold Photos at the left edge: pages turn, a new one appears
 stop folded
 
 # the edge handle (right edge, 1017-1080 x 899-1193 here): use a few apps, then switch between them from the edge.
