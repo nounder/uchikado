@@ -5,7 +5,7 @@ import android.content.Intent;
 import android.view.accessibility.AccessibilityEvent;
 
 /**
- * Back and home, for the edge handle's wheel: pull straight in from the handle, or on past the middle of the screen.
+ * Back and home, for the edge handle's wheel: pull straight in from the handle, or on beyond the wheel's arc.
  * Android lets an app press back in other apps only from an accessibility service. This one asks for nothing else:
  * declared without a config file, it gets no events and can't read the screen. install.sh turns it on
  * (Settings → Accessibility → Uchikado back).

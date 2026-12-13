@@ -39,8 +39,8 @@ import java.util.*;
  * over other apps"). Slide in from it and keep the thumb down: a wheel of recent apps (needs "Usage access") opens
  * around where it came in, like Blender's pie menus. The app in the thumb's direction grows; let go to switch to it,
  * or let go back in the middle to switch to none. Straight in is free: pull a little and let go to go back, or on
- * past the middle of the screen to go home (both through the Back accessibility service). Tap the handle: the same
- * wheel stays open, tap an app. Hold the handle, then move it up or down the edge.
+ * beyond the wheel's arc to go home (both through the Back accessibility service). Tap the handle: the same wheel
+ * stays open, tap an app. Hold the handle, then move it up or down the edge.
  * A slide in from the right edge is also Android's back gesture, which would take the touch away from us. So the
  * handle keeps back off its own short strip of the edge (gesture exclusion); back works everywhere else on both edges.
  */
@@ -187,7 +187,7 @@ class Edge {
     /**
      * The recent apps on the left half of a wheel, one every 30°, around the point where the thumb came in from the
      * edge: the newest just above straight in, the next just below, older ones further out. Straight in stays free:
-     * pulled in a little there, it is back; on past the middle of the screen, home. As in Blender's pie menus, the app
+     * pulled in a little there, it is back; on beyond the arc of icons, home. As in Blender's pie menus, the app
      * in the thumb's direction from the middle is lit, however far the thumb goes; in the middle, none is. The lit app
      * grows, slowly. Opened by a tap, it stays open: touch an app, or start in the middle and aim; let go to switch to
      * it. Elsewhere, or back, closes it.
@@ -198,8 +198,9 @@ class Edge {
         final WindowManager.LayoutParams lp;
         final float r = l.dp(120), hub = l.dp(36), cx, cy;   // radius of the icons and of the middle; the middle
         final float glowR = r + l.dp(120);                     // the glow
-        final float x0, y0, backAt = l.dp(40), homeX;   // where the thumb came in; back after coming in this far;
-                                                        // home left of this: the middle of the screen
+        final float x0, y0, backAt = l.dp(40), homeAt = r + l.dp(32);   // where the thumb came in; back after coming
+                                                                        // in this far; home this far from the middle,
+                                                                        // beyond the icons
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG), glow = new Paint(Paint.ANTI_ALIAS_FLAG);
         final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final Path arrow = new Path();
@@ -227,7 +228,6 @@ class Edge {
             float reach = r + l.dp(40), top = b.top + bars.top + reach, bottom = b.bottom - bars.bottom - reach;
             cx = b.right - hub;   // the middle touches the edge, under the thumb
             cy = top > bottom ? (top + bottom) / 2 : Math.max(top, Math.min(bottom, y));
-            homeX = b.left + .5f * b.width();
             // the glow: dark under the icons, then fading out smoothly (smoothstep), from near black to a cool navy
             int[] colors = new int[12];
             float[] stops = new float[12];
@@ -264,7 +264,7 @@ class Edge {
 
         /** The app in the direction of x, y from the middle (screen coordinates), at most 45° off, or -1. Straight in
          *  (held only): the back arrow as soon as the thumb moves in, back once it came in backAt (pull on the way),
-         *  home past homeX. */
+         *  home once homeAt from the middle. */
         int aim(float x, float y) {
             pull = 0;
             double d = Math.hypot(x - cx, y - cy), a = Math.toDegrees(Math.atan2(cy - y, x - cx));
@@ -282,7 +282,7 @@ class Edge {
                 if (pick != BACK_LIT) return pick;
             }
             pull = Math.max(0, Math.min(1, in / backAt));
-            return pull < 1 ? -1 : x < homeX ? HOME_LIT : BACK_LIT;
+            return pull < 1 ? -1 : d >= homeAt ? HOME_LIT : BACK_LIT;
         }
 
         /** The app under x, y, or -1. */
@@ -398,7 +398,7 @@ class Edge {
                 cv.restore();
                 d.setAlpha(255);   // the home screen draws the same icon
             }
-            if (pull > 0) {   // straight in: an arrow that comes out and grows as the thumb pulls. Past the middle: home
+            if (pull > 0) {   // straight in: an arrow that comes out and grows as the thumb pulls. Beyond the arc: home
                 boolean armed = lit == BACK_LIT || lit == HOME_LIT;
                 float p = armed ? 1 : pull, x = cx - hub - (rr - hub) * p, h = l.dp(9 + 9 * p);
                 paint.setStyle(Paint.Style.FILL);
@@ -444,10 +444,11 @@ class Edge {
 
     /**
      * The bar at the edge. Its window is a thin strip: everywhere else, touches go to the app below. On the strip, it
-     * keeps Android's back gesture off, so that a slide in from it opens the wheel instead.
+     * keeps Android's back gesture off, so that a slide in from it opens the wheel instead. 200 dp tall: the most of
+     * an edge Android lets an app keep back off.
      */
     class Handle extends View {
-        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(24), l.dp(112),
+        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(24), l.dp(200),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
@@ -477,7 +478,7 @@ class Edge {
 
         @Override protected void onDraw(Canvas cv) {
             if (hidden) return;
-            float w = l.dp(moving ? 6 : 4), h = l.dp(64), rim = l.dp(1);
+            float w = l.dp(moving ? 6 : 4), h = l.dp(192), rim = l.dp(1);
             float x = getWidth() - l.dp(4) - w, y = (getHeight() - h) / 2;
             paint.setColor(0x40000000);   // a dark rim, so it shows on light screens too
             cv.drawRoundRect(x - rim, y - rim, x + w + rim, y + h + rim, w / 2 + rim, w / 2 + rim, paint);

@@ -215,9 +215,9 @@ sh input keyevent KEYCODE_HOME; sleep 0.7
 drag 324 494 20 494 12 folded-drag                  # hold Photos at the left edge: pages turn, a new one appears
 stop folded
 
-# the edge handle (right edge, 1017-1080 x 899-1193 here): use a few apps, then switch between them from the edge.
+# the edge handle (right edge, 1017-1080 x 784-1309 here): use a few apps, then switch between them from the edge.
 # The wheel's middle is at 985,1046; its apps 315 px away: newest at 713,888 (up and in), the next at 713,1204 (down
-# and in). Straight in: back once 105 px in (40 dp), home past 540 (the middle). (Files hides other apps' overlays,
+# and in). Straight in: back once 105 px in (40 dp), home beyond the arc (left of 586). (Files hides other apps' overlays,
 # as Settings does: no handle over it.)
 for c in com.google.android.calendar/com.android.calendar.AllInOneActivity \
          com.google.android.documentsui/com.android.documentsui.LauncherActivity \
@@ -245,7 +245,7 @@ sh input motionevent DOWN 1076 1500                 # sideways from the edge bel
 for x in 1040 980 900 820 760; do sh input motionevent MOVE $x 1505; done; sleep 0.3; shot edge-back
 sh input motionevent UP 760 1505; sleep 1.2; went_back=$(focus)   # Clock is gone
 clock
-sh input motionevent DOWN 1070 1046                 # straight in, past the middle of the screen: the house
+sh input motionevent DOWN 1070 1046                 # straight in, beyond the arc: the house
 for x in 1040 980 900 800 700 600 500 420 416; do sh input motionevent MOVE $x 1046; done; sleep 0.3; shot edge-home
 sh input motionevent UP 416 1046; until_shown uchikado.Launcher; homed=$(focus)   # let go: home
 stop edge
@@ -275,7 +275,7 @@ check "Edge handle: sliding in from it opens the wheel of recent apps, not back"
 check "Edge handle: letting go on an app switches to it" 'echo "$picked" | grep -qE "calendar|gms"'
 check "Edge handle: a very short pull straight in does nothing" 'echo "$nudged" | grep -qE "calendar|gms"'
 check "Edge handle: a pull straight in is back" 'echo "$log" | grep -qx "edge: back" && echo "$pulled" | grep -q deskclock'
-check "Edge handle: a pull past the middle of the screen is home" 'echo "$log" | grep -qx "edge: home" && echo "$homed" | grep -q uchikado.Launcher'
+check "Edge handle: a pull beyond the arc is home" 'echo "$log" | grep -qx "edge: home" && echo "$homed" | grep -q uchikado.Launcher'
 check "Edge handle: a tap keeps the wheel open; tapping an app switches to it" 'echo "$tapped" | grep -q "uchikado wheel" && echo "$switched" | grep -qE "calendar|gms"'
 check "Edge handle: back still works on the rest of the edge" '! echo "$went_back" | grep -qE "deskclock|uchikado wheel"'
 check "Edge handle: back closes the wheel, not the app" 'echo "$closed" | grep -q deskclock'
@@ -320,10 +320,10 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Drag and fold</h2>
 <div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
 <h2>Edge handle</h2>
-<p>A bar at the right edge, over every app. Slide in from it and keep the thumb down: a wheel of recent apps opens around it. The app the thumb points at grows; let go to switch to it. Straight in is free: pull a little and let go to go back, or on past the middle of the screen to go home. Back still works everywhere else on the edge.</p>
+<p>A bar at the right edge, over every app. Slide in from it and keep the thumb down: a wheel of recent apps opens around it. The app the thumb points at grows; let go to switch to it. Straight in is free: pull a little and let go to go back, or on beyond the arc to go home. Back still works everywhere else on the edge.</p>
 <div class="row four">
-<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> slide in to Calendar, a very short pull (nothing), a pull (back to Clock), tap and pick Calendar, the wheel again over Clock, back closes it, back from the edge, a pull past the middle (home).</figcaption></figure>
-$(fig edge-handle "Over any app:" "the bar at the right edge, here over Clock.")$(fig edge-wheel "Slide in, keep the thumb down:" "recent apps above and below straight in. Calendar grows: let go to switch.")$(fig edge-pull "Straight in:" "the back arrow. Let go: back.")$(fig edge-home "Past the middle:" "a house. Let go: home.")$(fig edge-tap "Tap it:" "the wheel stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
+<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> slide in to Calendar, a very short pull (nothing), a pull (back to Clock), tap and pick Calendar, the wheel again over Clock, back closes it, back from the edge, a pull beyond the arc (home).</figcaption></figure>
+$(fig edge-handle "Over any app:" "the bar at the right edge, here over Clock.")$(fig edge-wheel "Slide in, keep the thumb down:" "recent apps above and below straight in. Calendar grows: let go to switch.")$(fig edge-pull "Straight in:" "the back arrow. Let go: back.")$(fig edge-home "Beyond the arc:" "a house. Let go: home.")$(fig edge-tap "Tap it:" "the wheel stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
 <pre>$log</pre>
 $([ -z "$crash" ] || echo "<h2>Crash</h2><pre>$crash</pre>")
 </main></body></html>
