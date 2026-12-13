@@ -1,0 +1,572 @@
+package app.uchikado;
+
+import android.animation.ValueAnimator;
+import android.app.Activity;
+import android.app.ActivityOptions;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.LauncherActivityInfo;
+import android.content.pm.LauncherApps;
+import android.content.pm.ShortcutInfo;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Process;
+import android.os.SystemClock;
+import android.os.UserHandle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.*;
+import android.view.inputmethod.EditorInfo;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import android.widget.*;
+import java.util.*;
+
+/**
+ * A minimal home screen.
+ * Home: pages of pinned apps (empty at first), page dots, drag and drop; two pages side by side when unfolded.
+ * Swipe up: search all apps, keyboard open. Dismissing the keyboard goes back home.
+ * Foldables: detected by their hinge sensor, which also gives the posture (folded, half open, open).
+ * Hold an app: its app actions (shortcuts), add to / remove from home, uninstall. Hold and move: drag it.
+ * Hold an empty spot: the edge handle on or off (see Edge: recent apps from the side of the screen, over any app).
+ */
+@SuppressWarnings("deprecation")
+public class Launcher extends Activity {
+    static final int COLS = 4, ROWS = 5, PER = COLS * ROWS;   // one home page
+
+    final Map<String, App> apps = new HashMap<>();  // "package/.Activity" -> app
+    final List<App> sorted = new ArrayList<>();     // all apps by label
+    final List<App> results = new ArrayList<>();    // apps matching the search
+    final List<String> slots = new ArrayList<>();   // home layout, index = page * PER + row * COLS + col
+    LauncherApps la;
+    SharedPreferences prefs;
+    FrameLayout root;
+    Home home;
+    LinearLayout panel;   // search mode: query + results
+    EditText query;
+    GridView grid;
+    BaseAdapter adapter;
+    View anchor;          // invisible view that a home icon's popup is anchored to
+    PopupMenu menu;
+    ValueAnimator fade;
+    boolean searching, imeShown, dragging;
+    float shown, downX, downY;
+    String held;          // app being held (popup open) or dragged
+    int heldFrom;         // its home slot, -1 if it comes from search
+    int iconSize, slop;
+    SensorManager sensors;
+    Sensor hinge;              // only foldables have one
+    float hingeAngle = 180;    // 0 = closed, 180 = flat
+    Edge edge;
+
+    final OnBackInvokedCallback closeSearch = () -> search(false);
+    final SensorEventListener hingeMoved = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            hingeAngle = e.values[0];
+            Log.i("uchikado", "fold: " + foldState() + " (" + Math.round(hingeAngle) + "°)");
+        }
+        @Override public void onAccuracyChanged(Sensor s, int accuracy) { }
+    };
+
+    final LauncherApps.Callback appsChanged = new LauncherApps.Callback() {
+        @Override public void onPackageRemoved(String p, UserHandle u) { loadApps(p); }
+        @Override public void onPackageAdded(String p, UserHandle u) { loadApps(p); }
+        @Override public void onPackageChanged(String p, UserHandle u) { loadApps(p); }
+        @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { loadApps(null); }
+        @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { loadApps(null); }
+    };
+
+    class App {
+        final LauncherActivityInfo info;
+        final String key, label;
+        Drawable icon;
+
+        App(LauncherActivityInfo i) {
+            info = i;
+            key = i.getComponentName().flattenToShortString();
+            label = i.getLabel().toString();
+        }
+
+        Drawable icon() {   // loaded on first use
+            if (icon == null) {
+                icon = info.getIcon(0);
+                icon.setBounds(0, 0, iconSize, iconSize);
+            }
+            return icon;
+        }
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        la = getSystemService(LauncherApps.class);
+        prefs = getPreferences(MODE_PRIVATE);
+        Collections.addAll(slots, prefs.getString("slots", "").split("\n", -1));
+        iconSize = dp(56);
+        slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        sensors = getSystemService(SensorManager.class);
+        hinge = sensors.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE);
+        edge = new Edge(this);
+
+        Window w = getWindow();   // draw edge to edge, over the wallpaper
+        w.setDecorFitsSystemWindows(false);
+        w.setStatusBarColor(0);
+        w.setNavigationBarColor(0);
+        w.setNavigationBarContrastEnforced(false);
+
+        query = new EditText(this);
+        query.setHint("Search apps");
+        query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        query.setImeOptions(EditorInfo.IME_ACTION_GO);
+        query.setTextColor(Color.WHITE);
+        query.setHintTextColor(0x99FFFFFF);
+        query.setPadding(dp(20), dp(12), dp(20), dp(12));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0x33FFFFFF);
+        pill.setCornerRadius(dp(24));
+        query.setBackground(pill);
+        query.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            public void afterTextChanged(Editable s) { filter(); }
+        });
+        query.setOnEditorActionListener((v, id, e) -> {   // "Go" opens the best match
+            if (!results.isEmpty()) launch(results.get(0), v, new Rect(0, 0, v.getWidth(), v.getHeight()));
+            return true;
+        });
+
+        grid = new GridView(this);
+        grid.setNumColumns(GridView.AUTO_FIT);
+        grid.setColumnWidth(dp(88));
+        grid.setVerticalScrollBarEnabled(false);
+        grid.setAdapter(adapter = new BaseAdapter() {
+            public int getCount() { return results.size(); }
+            public Object getItem(int i) { return results.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View v, ViewGroup parent) {
+                TextView t = v != null ? (TextView) v : label(Launcher.this);
+                t.setText(results.get(i).label);
+                t.setCompoundDrawables(null, results.get(i).icon(), null, null);
+                return t;
+            }
+        });
+        grid.setOnItemClickListener((p, v, i, id) -> launch(results.get(i), v, new Rect(0, 0, v.getWidth(), v.getHeight())));
+        grid.setOnItemLongClickListener((p, v, i, id) -> { hold(results.get(i).key, -1, v); return true; });
+        grid.setOnTouchListener((v, e) -> {   // a tap between icons closes search
+            if (e.getActionMasked() == MotionEvent.ACTION_UP && Math.hypot(e.getRawX() - downX, e.getRawY() - downY) < slop
+                    && grid.pointToPosition((int) e.getX(), (int) e.getY()) < 0) search(false);
+            return false;
+        });
+
+        panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setVisibility(View.GONE);
+        panel.setAlpha(0);
+        panel.setOnClickListener(v -> search(false));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(dp(16), dp(16), dp(16), dp(8));
+        panel.addView(query, lp);
+        panel.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        root = new FrameLayout(this);
+        root.addView(home = new Home());
+        root.addView(panel);
+        root.addView(anchor = new View(this), new FrameLayout.LayoutParams(iconSize, iconSize));
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets bars = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            panel.setPadding(0, 0, 0, Math.max(0, in.getInsets(WindowInsets.Type.ime()).bottom - bars.bottom));
+            boolean ime = in.isVisible(WindowInsets.Type.ime());
+            if (imeShown && !ime && menu == null && !dragging) search(false);   // keyboard dismissed: back home
+            imeShown = ime;
+            return in;
+        });
+        setContentView(root);
+
+        loadApps(null);
+        la.registerCallback(appsChanged);
+    }
+
+    @Override protected void onDestroy() {
+        la.unregisterCallback(appsChanged);
+        edge.remove();
+        super.onDestroy();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {   // home button while we are already open
+        super.onNewIntent(intent);
+        if (menu != null) menu.dismiss();
+        edge.close(false);
+        if (searching) search(false);
+        else if (hasWindowFocus()) home.snapTo(0);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (hinge != null) sensors.registerListener(hingeMoved, hinge, SensorManager.SENSOR_DELAY_NORMAL);
+        edge.update();   // the permission may have just been given
+    }
+
+    @Override protected void onPause() {   // an app was opened: come back to the home screen
+        super.onPause();
+        sensors.unregisterListener(hingeMoved);
+        search(false);
+    }
+
+    /** Thresholds as Android's own foldable postures: closed below 30°, half open up to 150°, then open. */
+    String foldState() {
+        return hinge == null ? "not foldable" : hingeAngle < 30 ? "folded" : hingeAngle < 150 ? "half open" : "open";
+    }
+
+    /** Hold and move: the held app follows the finger until it is dropped on a home cell. */
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        int action = e.getActionMasked();
+        boolean end = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+        if (action == MotionEvent.ACTION_DOWN) { downX = e.getRawX(); downY = e.getRawY(); }
+        if (held != null && !dragging && action == MotionEvent.ACTION_MOVE
+                && Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > 2 * slop) {
+            dragging = true;
+            if (menu != null) menu.dismiss();
+            search(false);
+            if (heldFrom < 0) heldFrom = slots.indexOf(held);   // already on home: move it
+            MotionEvent cancel = MotionEvent.obtain(e);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+        }
+        if (dragging) {
+            home.dragTo(e.getRawX(), e.getRawY());
+            if (end) drop();
+            return true;
+        }
+        if (end) held = null;   // released without moving: the popup stays
+        return super.dispatchTouchEvent(e);
+    }
+
+    void search(boolean on) {
+        if (on == searching) return;
+        searching = on;
+        if (on) {
+            query.setText("");
+            panel.setVisibility(View.VISIBLE);
+            showKeyboard();
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, closeSearch);
+        } else {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(closeSearch);
+            getWindow().getInsetsController().hide(WindowInsets.Type.ime());
+            query.clearFocus();
+        }
+        if (fade != null) fade.cancel();
+        fade = ValueAnimator.ofFloat(shown, on ? 1 : 0).setDuration(200);
+        fade.addUpdateListener(a -> {
+            shown = (float) a.getAnimatedValue();
+            panel.setAlpha(shown);
+            home.setAlpha(1 - shown);
+            root.setBackgroundColor(Color.argb((int) (shown * 170), 0, 0, 0));
+            if (shown == 0 && !searching) panel.setVisibility(View.GONE);
+        });
+        fade.start();
+    }
+
+    void showKeyboard() {
+        query.requestFocus();
+        query.post(() -> { if (searching) getWindow().getInsetsController().show(WindowInsets.Type.ime()); });
+    }
+
+    void filter() {   // name matches, those starting with the query first
+        String q = query.getText().toString().trim().toLowerCase();
+        results.clear();
+        for (App a : sorted) if (a.label.toLowerCase().contains(q)) results.add(a);
+        results.sort(Comparator.comparing(a -> !a.label.toLowerCase().startsWith(q)));
+        adapter.notifyDataSetChanged();
+        grid.setSelection(0);
+    }
+
+    void loadApps(String changedPackage) {
+        Map<String, App> old = new HashMap<>(apps);
+        apps.clear();
+        sorted.clear();
+        for (LauncherActivityInfo i : la.getActivityList(null, Process.myUserHandle())) {
+            App a = old.get(i.getComponentName().flattenToShortString());   // keeps loaded icons
+            if (a == null || i.getComponentName().getPackageName().equals(changedPackage)) a = new App(i);
+            apps.put(a.key, a);
+            sorted.add(a);
+        }
+        sorted.sort((x, y) -> x.label.compareToIgnoreCase(y.label));
+        filter();
+        home.invalidate();
+    }
+
+    void launch(App a, View from, Rect r) {
+        try {
+            la.startMainActivity(a.info.getComponentName(), a.info.getUser(), null,
+                    ActivityOptions.makeScaleUpAnimation(from, r.left, r.top, r.width(), r.height()).toBundle());
+        } catch (RuntimeException ignored) { }   // uninstalled meanwhile
+    }
+
+    /** Popup for a held app: its app actions, add to / remove from home, uninstall. */
+    void hold(String key, int from, View at) {
+        App a = apps.get(key);
+        String pkg = a.info.getComponentName().getPackageName();
+        held = key;
+        heldFrom = from;
+        menu = new PopupMenu(this, at);
+        Menu m = menu.getMenu();
+        try {   // app shortcuts, readable only while this is the default home app
+            List<ShortcutInfo> actions = new ArrayList<>(la.getShortcuts(new LauncherApps.ShortcutQuery()
+                    .setPackage(pkg).setActivity(a.info.getComponentName())
+                    .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST | LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC),
+                    a.info.getUser()));
+            actions.sort(Comparator.comparingInt(ShortcutInfo::getRank));
+            for (ShortcutInfo s : actions)
+                m.add(s.getShortLabel()).setIcon(la.getShortcutIconDrawable(s, 0)).setOnMenuItemClickListener(i -> {
+                    try { la.startShortcut(s, null, null); } catch (RuntimeException ignored) { }
+                    return true;
+                });
+        } catch (RuntimeException ignored) { }
+        if (from < 0 && !slots.contains(key))
+            m.add("Add to home").setOnMenuItemClickListener(i -> { put(firstFree(Math.round(home.scroll) * PER), key); return true; });
+        if (from >= 0)
+            m.add("Remove from home").setOnMenuItemClickListener(i -> { put(from, ""); return true; });
+        if ((a.info.getApplicationInfo().flags & ApplicationInfo.FLAG_SYSTEM) == 0)
+            m.add("Uninstall").setOnMenuItemClickListener(i -> {
+                startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)));
+                return true;
+            });
+        if (m.size() == 0) { menu = null; return; }
+        menu.setOnDismissListener(p -> {
+            menu = null;
+            if (searching && !dragging) showKeyboard();   // the popup may have taken the keyboard away
+        });
+        menu.setForceShowIcon(true);
+        menu.show();
+    }
+
+    /** Popup for an empty spot on the home screen: the launcher's settings. */
+    void homeMenu(View at) {
+        menu = new PopupMenu(this, at);
+        menu.getMenu().add("Edge handle").setCheckable(true).setChecked(edge.shown())
+                .setOnMenuItemClickListener(i -> { edge.toggle(); return true; });
+        menu.setOnDismissListener(p -> menu = null);
+        menu.show();
+    }
+
+    void drop() {
+        int to = home.slotAt(home.dragX, home.dragY);
+        App there = appAt(to);
+        if (to >= 0 && to != heldFrom) {
+            if (heldFrom >= 0) put(heldFrom, there == null ? "" : there.key);   // swap
+            put(there == null || heldFrom >= 0 ? to : firstFree(to / PER * PER), held);
+        }
+        dragging = false;
+        held = null;
+        home.snapTo(Math.round(home.scroll / home.panes) * home.panes);
+    }
+
+    App appAt(int s) { return s >= 0 && s < slots.size() ? apps.get(slots.get(s)) : null; }
+
+    int firstFree(int s) {
+        while (appAt(s) != null) s++;
+        return s;
+    }
+
+    int usedPages() {
+        int n = 0;
+        for (int s = 0; s < slots.size(); s++) if (appAt(s) != null) n = s / PER + 1;
+        return n;
+    }
+
+    void put(int s, String key) {
+        while (slots.size() <= s) slots.add("");
+        slots.set(s, key);
+        prefs.edit().putString("slots", String.join("\n", slots)).apply();
+        home.invalidate();
+    }
+
+    TextView label(Context c) {
+        TextView t = new TextView(c);
+        t.setGravity(Gravity.CENTER_HORIZONTAL);
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(12);
+        t.setSingleLine();
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setCompoundDrawablePadding(dp(6));
+        t.setPadding(dp(4), dp(12), dp(4), dp(12));
+        return t;
+    }
+
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    /** The home screen, drawn directly: one page per pane, two panes (adjacent pages) on wide screens. */
+    class Home extends View {
+        int panes = 1, mode;   // mode of the current touch: 0 undecided, 1 paging, 2 vertical, 3 holding
+        float pw, cw, ch;      // page, cell width and cell height
+        float scroll;          // index of the leftmost visible page
+        float x0, y0, scroll0, dragX, dragY;
+        long flipped;
+        ValueAnimator snap;
+        final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final VelocityTracker velocity = VelocityTracker.obtain();
+        final Runnable longPress = () -> {
+            int s = slotAt(x0, y0);
+            mode = 3;
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (appAt(s) == null) {   // an empty spot
+                anchor.setTranslationX(x0 - iconSize / 2f);
+                anchor.setTranslationY(y0 - iconSize / 2f);
+                homeMenu(anchor);
+                return;
+            }
+            anchor.setTranslationX(cellX(s) + (cw - iconSize) / 2);
+            anchor.setTranslationY(cellY(s) + (ch - iconSize) / 2);
+            hold(slots.get(s), s, anchor);
+        };
+
+        Home() {
+            super(Launcher.this);
+            text.setColor(Color.WHITE);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12, getResources().getDisplayMetrics()));
+            text.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
+            paint.setColor(Color.WHITE);
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            // Two pages side by side on a big screen: an unfolded foldable (or a tablet). Folding moves us to the
+            // cover screen, a new, narrower size: the window size is what tells which screen we are on.
+            panes = w >= dp(600) && h >= dp(500) ? 2 : 1;
+            Log.i("uchikado", "screen " + w + "x" + h + ": " + panes + " page(s), " + foldState());
+            pw = (float) w / panes;
+            cw = pw / COLS;
+            ch = (h - dp(40)) / (float) ROWS;              // room for the dots
+            scroll = (int) scroll / panes * panes;
+        }
+
+        int pages() {   // while dragging there is one more, empty page to drop onto
+            int n = Math.max(1, usedPages() + (dragging ? 1 : 0));
+            return (n + panes - 1) / panes * panes;
+        }
+
+        float cellX(int s) { return (s / PER - scroll) * pw + s % COLS * cw; }
+
+        float cellY(int s) { return s % PER / COLS * ch; }
+
+        int slotAt(float x, float y) {
+            int page = (int) Math.floor(scroll + x / pw), row = (int) (y / ch);
+            int col = Math.min(COLS - 1, (int) ((x - (page - scroll) * pw) / cw));
+            return page < 0 || y < 0 || row >= ROWS ? -1 : page * PER + row * COLS + col;
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            int first = (int) Math.max(0, scroll);
+            for (int s = first * PER; s < (first + panes + 1) * PER; s++) {
+                App a = appAt(s);
+                if (a != null && !(dragging && s == heldFrom)) drawApp(c, a, cellX(s) + cw / 2, cellY(s) + ch / 2);
+            }
+            if (dragging) {
+                int t = slotAt(dragX, dragY);
+                paint.setAlpha(40);
+                if (t >= 0) c.drawRoundRect(cellX(t), cellY(t), cellX(t) + cw, cellY(t) + ch, dp(16), dp(16), paint);
+                drawApp(c, apps.get(held), dragX, dragY);
+            }
+            int n = pages(), on = Math.round(scroll);
+            for (int i = 0; i < n; i++) {
+                paint.setAlpha(i >= on && i < on + panes ? 255 : 100);
+                c.drawCircle(getWidth() / 2f + (i - (n - 1) / 2f) * dp(16), getHeight() - dp(20), dp(3.5f), paint);
+            }
+        }
+
+        void drawApp(Canvas c, App a, float cx, float cy) {
+            float k = Math.min(1, Math.min(cw * .75f, ch * .6f) / iconSize), size = iconSize * k;
+            float top = cy - (size + dp(6) + text.getTextSize()) / 2;
+            c.save();
+            c.translate(cx - size / 2, top);
+            c.scale(k, k);
+            a.icon().draw(c);
+            c.restore();
+            CharSequence name = TextUtils.ellipsize(a.label, text, cw - dp(8), TextUtils.TruncateAt.END);
+            c.drawText(name, 0, name.length(), cx, top + size + dp(4) + text.getTextSize(), text);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            float x = e.getX(), y = e.getY();
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) velocity.clear();
+            velocity.addMovement(e);
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (snap != null) snap.cancel();
+                    x0 = x;
+                    y0 = y;
+                    scroll0 = scroll;
+                    mode = 0;
+                    postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (mode == 0 && Math.hypot(x - x0, y - y0) > slop) {
+                        removeCallbacks(longPress);
+                        mode = Math.abs(x - x0) > Math.abs(y - y0) ? 1 : 2;
+                        if (mode == 2 && y < y0) search(true);   // swipe up
+                    }
+                    if (mode == 1) {
+                        scroll = scroll0 - (x - x0) / pw;
+                        invalidate();
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    int s = slotAt(x, y);
+                    if (mode == 0 && appAt(s) != null)
+                        launch(appAt(s), this, new Rect((int) cellX(s), (int) cellY(s), (int) (cellX(s) + cw), (int) (cellY(s) + ch)));
+                    // fall through
+                case MotionEvent.ACTION_CANCEL:
+                    removeCallbacks(longPress);
+                    if (mode == 1) {   // settle on a page (pair of pages when unfolded); a fling goes one further
+                        velocity.computeCurrentVelocity(1000);
+                        float v = velocity.getXVelocity(), g = scroll / panes;
+                        snapTo((int) (Math.abs(v) < dp(300) ? Math.round(g) : v < 0 ? Math.ceil(g) : Math.floor(g)) * panes);
+                    }
+            }
+            return true;
+        }
+
+        void snapTo(int page) {
+            if (snap != null) snap.cancel();
+            snap = ValueAnimator.ofFloat(scroll, Math.max(0, Math.min(page, pages() - panes))).setDuration(250);
+            snap.addUpdateListener(a -> {
+                scroll = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            snap.start();
+        }
+
+        void dragTo(float rawX, float rawY) {
+            int[] at = new int[2];
+            getLocationOnScreen(at);
+            dragX = rawX - at[0];
+            dragY = rawY - at[1];
+            boolean left = dragX < cw / 3, right = dragX > getWidth() - cw / 3;
+            if ((left || right) && SystemClock.uptimeMillis() - flipped > 700) {   // hold at an edge to change page
+                flipped = SystemClock.uptimeMillis();
+                snapTo(Math.round(scroll / panes) * panes + (left ? -panes : panes));
+            }
+            invalidate();
+        }
+    }
+}
