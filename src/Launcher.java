@@ -47,7 +47,7 @@ import java.util.*;
  * Swipe up: search all apps, keyboard open. Dismissing the keyboard goes back home. Swipe down: the notifications.
  * Foldables: detected by their hinge sensor, which also gives the posture (folded, half open, open).
  * Hold an app: its app actions (shortcuts), add to / remove from home, uninstall. Hold and move: drag it.
- * Hold an empty spot: app names on or off, the edge handle on or off (see Edge: recent apps from the side of the screen, over any app).
+ * Hold an empty spot: app names on or off, the edge handle on or off (see Edge: slide in from the side, over any app: a wheel of recent apps).
  */
 @SuppressWarnings("deprecation")
 public class Launcher extends Activity {

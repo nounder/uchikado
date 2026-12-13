@@ -17,17 +17,17 @@ More in [`screenshots/`](screenshots), taken on an Android 16 Pixel Fold emulato
 - **Swipe up**: the keyboard opens on a search field and all apps are listed, filtered as you type. The keyboard's Go key opens the first result. Dismissing the keyboard (or pressing back or home) returns to the home screen.
 - **Hold an app**: a popover with the app's own actions (its shortcuts), *Add to home* (*Remove from home* on the home screen) and *Uninstall*.
 - **Hold and move**: drag the app to any home cell. Dropping it on another app swaps the two. Hold it at the left or right edge to change page; past the last page a new one appears.
-- **Edge handle**: a small bar on the right edge of the screen, over every app, for the right thumb. Swipe up or down along it, or tap it: your recently used apps, newest first (not the one on screen). Tap one to switch to it; tap beside the list or go back to close it. Hold the handle, then move it up or down the edge. Turn it on or off by holding an empty spot on the home screen.
+- **Edge handle**: a small bar on the right edge of the screen, over every app, for the right thumb. Slide in from it and keep your thumb down: a wheel of your recently used apps opens around it, like Blender's pie menus. The newest is straight in, older ones fan out above and below (up to 7, not the app on screen). The app your thumb points at lights up with its name; let go to switch to it. Let go back in the middle to switch to none. So a quick flick straight in goes back to your last app. Tap the handle instead: the wheel stays open; tap an app, or tap beside it or go back to close it. Hold the handle, then move it up or down the edge. Turn it on or off by holding an empty spot on the home screen.
 
 ## Edge handle and the back gesture
 
-With gesture navigation, back is a swipe *sideways* from the left or right edge, so it starts where the handle is. The two never clash, and the handle doesn't block back anywhere:
+With gesture navigation, back is a swipe in from the left or right edge, the same move that opens the wheel. Android would take that touch away from the handle and run back. So:
 
-- The handle opens on a swipe *along* the edge (or a tap). As soon as the finger moves sideways instead, Android takes the touch away from the handle and runs back, with its predictive animation. Android in turn drops back when the finger moves along the edge.
-- The handle uses no gesture exclusion, so back works over the handle too, in every app.
-- While the list is open, back closes the list, not the app underneath.
+- The handle keeps back off its own strip of the edge (24 × 112 dp, with *gesture exclusion*; Android allows up to 200 dp per edge). A slide in that starts on the handle opens the wheel.
+- Everywhere else on both edges, back works as usual, in every app. If the handle is in the way, hold it and move it up or down.
+- While the wheel is open after a tap, back closes the wheel, not the app underneath.
 
-It needs two permissions, which `install.sh` grants (Settings can take them away again): *Display over other apps* to draw over other apps, and *Usage access* to know which apps you used recently. Android doesn't give a home app the system's own list of recent apps (that's the overview screen's), so the list holds one entry per app, without screenshots. Android hides other apps' overlays on Settings screens and permission dialogs (against tapjacking), so the handle isn't there.
+It needs two permissions, which `install.sh` grants (Settings can take them away again): *Display over other apps* to draw over other apps, and *Usage access* to know which apps you used recently. Android doesn't give a home app the system's own list of recent apps (that's the overview screen's), so the wheel holds one entry per app, without screenshots. Android hides other apps' overlays on Settings screens and permission dialogs (against tapjacking), so the handle isn't there.
 
 ## Foldables
 
@@ -80,7 +80,7 @@ To go back to your previous launcher: Settings → Apps → Default apps → Hom
 | --- | --- |
 | `AndroidManifest.xml` | declares the home activity. There is no `res/` folder: the theme and icon come from Android itself |
 | `src/Launcher.java` | the home screen and search |
-| `src/Edge.java` | the edge handle and its recent apps |
+| `src/Edge.java` | the edge handle and its wheel of recent apps |
 | `setup.sh` | downloads the toolchain into `.tools/` once (~400 MB, mostly the JDK) |
 | `build.sh` | aapt2 (manifest) → javac → d8 (dex) → sign → `build/uchikado.apk` |
 | `install.sh` | build, `adb install`, set as home app, allow the edge handle's permissions |

@@ -212,20 +212,25 @@ sh input keyevent KEYCODE_HOME; sleep 0.7
 drag 324 494 1060 494 12 folded-drag                # hold Photos at the right edge: pages turn, a new one appears
 stop folded
 
-# the edge handle (right edge, 1027-1080 x 899-1193 here): use a few apps, then switch between them from the edge
+# the edge handle (right edge, 1017-1080 x 899-1193 here): use a few apps, then switch between them from the edge.
+# The wheel's middle is at 985,1046; its apps 315 px away: newest at 670,1046, then 713,888 (up) and 713,1204 (down)
 for c in com.google.android.calendar/com.android.calendar.AllInOneActivity \
          com.google.android.documentsui/com.android.documentsui.LauncherActivity \
          com.google.android.deskclock/com.android.deskclock.DeskClock; do sh am start -W -n $c > /dev/null; done
 record 540x1046 edge
 shot edge-handle                                    # Clock, with the handle at the right edge
-sh input swipe 1060 1120 1060 960 150; sleep 0.6    # swipe up along the handle: recent apps
-shot edge-recents; listed=$(focus)
-tap 916 799; until_shown documentsui; switched=$(focus)    # Files
-sh input motionevent DOWN 1076 1046                 # sideways from the handle: back, with its preview
-for x in 1040 980 900 820 760; do sh input motionevent MOVE $x 1050; done; sleep 0.3; shot edge-back
-sh input motionevent UP 760 1050; until_shown deskclock; went_back=$(focus)
-sh input swipe 1060 1120 1060 960 150; sleep 0.6    # the list again,
-sh input swipe 1076 1400 560 1410 200; sleep 0.8    # and back: that closes the list, not Clock
+sh input motionevent DOWN 1070 1046                 # slide in from the handle, up and in, and keep the finger down:
+for p in "1040 1030" "990 1000" "930 960" "870 920" "820 890" "818 892"; do sh input motionevent MOVE $p; done
+sleep 0.4; shot edge-wheel; wheel=$(sh dumpsys window windows | grep -m1 'uchikado wheel')   # Calendar is lit
+sh input motionevent UP 818 892; until_shown calendar; picked=$(focus)   # let go: Calendar
+sh input swipe 1070 1046 760 1050 250; until_shown deskclock; flicked=$(focus)   # straight in and let go: back to Clock
+tap 1060 1046; sleep 0.6; shot edge-tap; tapped=$(focus)   # a tap: the wheel stays open
+tap 713 888; until_shown documentsui; switched=$(focus)    # tap Files
+sh input motionevent DOWN 1076 1500                 # sideways from the edge below the handle: back, with its preview
+for x in 1040 980 900 820 760; do sh input motionevent MOVE $x 1505; done; sleep 0.3; shot edge-back
+sh input motionevent UP 760 1505; until_shown deskclock; went_back=$(focus)
+tap 1060 1046; sleep 0.6                            # the wheel again,
+sh input swipe 1076 1500 560 1510 200; sleep 0.8    # and back: that closes the wheel, not Clock
 closed=$(focus)
 stop edge
 sh input keyevent KEYCODE_HOME; sleep 0.7           # back home: the launcher follows the hinge while it is in front
@@ -250,10 +255,12 @@ check "Swipe down opened the notifications" 'echo "$shade" | grep -q Notificatio
 check "Add to home put Contacts on the home screen" '$adb shell run-as app.uchikado cat shared_prefs/Launcher.xml | grep -q contacts'
 check "Uninstall removed Demo App" '! $adb shell pm list packages | grep -q com.example.demo'
 check "Go opened Settings" '$adb logcat -d | grep -q "START u0.*cmp=com.android.settings/.Settings"'
-check "Edge handle: a swipe along it lists recent apps" 'echo "$listed" | grep -q "uchikado recents" && echo "$log" | grep -qE "edge: [1-9]"'
-check "Edge handle: tapping a recent app switches to it" 'echo "$switched" | grep -q documentsui'
-check "Edge handle: a sideways swipe from it is back, not the list" 'echo "$went_back" | grep -q deskclock'
-check "Edge handle: back closes the list, not the app" 'echo "$closed" | grep -q deskclock'
+check "Edge handle: sliding in from it opens the wheel of recent apps, not back" '[ -n "$wheel" ] && echo "$log" | grep -qE "edge: [1-9]"'
+check "Edge handle: letting go on an app switches to it" 'echo "$picked" | grep -q calendar'
+check "Edge handle: straight in and let go is the last app" 'echo "$flicked" | grep -q deskclock'
+check "Edge handle: a tap keeps the wheel open; tapping an app switches to it" 'echo "$tapped" | grep -q "uchikado wheel" && echo "$switched" | grep -q documentsui'
+check "Edge handle: back still works on the rest of the edge" 'echo "$went_back" | grep -q deskclock'
+check "Edge handle: back closes the wheel, not the app" 'echo "$closed" | grep -q deskclock'
 check "All three videos recorded" '[ -s "$OUT/unfolded.mp4" ] && [ -s "$OUT/folded.mp4" ] && [ -s "$OUT/edge.mp4" ]'
 "$J/bin/java" -Djava.awt.headless=true tools/Png.java "$OUT"/*.raw   # the screenshots as half-size PNGs, all at once
 
@@ -295,10 +302,10 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Drag and fold</h2>
 <div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
 <h2>Edge handle</h2>
-<p>A bar at the right edge, over every app. Swipe along it, or tap it: recent apps. A sideways swipe from it is still back.</p>
+<p>A bar at the right edge, over every app. Slide in from it and keep the thumb down: a wheel of recent apps opens around it. The app the thumb points at lights up; let go to switch to it. Back still works everywhere else on the edge.</p>
 <div class="row four">
-<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> recent apps, switch to Files, back from the handle, the list again, back closes it.</figcaption></figure>
-$(fig edge-handle "Over any app:" "the bar at the right edge, here over Clock.")$(fig edge-recents "Swipe along it:" "recent apps, newest first.")$(fig edge-back "Swipe sideways from it:" "back, as anywhere else at the edge.")</div>
+<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> slide in to Calendar, straight in back to Clock, tap and pick Files, back from the edge, the wheel again, back closes it.</figcaption></figure>
+$(fig edge-handle "Over any app:" "the bar at the right edge, here over Clock.")$(fig edge-wheel "Slide in, keep the thumb down:" "the newest app straight in, older ones above and below. Calendar is lit: let go to switch.")$(fig edge-tap "Tap it:" "the wheel stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
 <pre>$log</pre>
 $([ -z "$crash" ] || echo "<h2>Crash</h2><pre>$crash</pre>")
 </main></body></html>

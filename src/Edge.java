@@ -10,42 +10,44 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Process;
 import android.provider.Settings;
+import android.text.TextPaint;
+import android.text.TextUtils;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.*;
+import android.view.animation.DecelerateInterpolator;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
-import android.widget.*;
 import java.util.*;
 
 /**
  * The edge handle: a small bar on the right edge of the screen, for the right thumb, over every app (needs "Display
- * over other apps"). Swipe along it, up or down, or tap it: recent apps (needs "Usage access"). Hold it, then move
- * it up or down the edge.
- * It never clashes with the back gesture, which starts at the same edge: Android takes the touch away from us
- * (ACTION_CANCEL) as soon as the finger moves sideways, and drops its back gesture when the finger moves along the
- * edge. So a sideways swipe is always back, and the handle needs no gesture exclusion.
+ * over other apps"). Slide in from it and keep the thumb down: a wheel of recent apps (needs "Usage access") opens
+ * around where it came in, like Blender's pie menus. The app in the thumb's direction lights up; let go to switch to
+ * it, or let go back in the middle to switch to none. Tap the handle: the same wheel stays open, tap an app. Hold the
+ * handle, then move it up or down the edge.
+ * A slide in from the right edge is also Android's back gesture, which would take the touch away from us. So the
+ * handle keeps back off its own short strip of the edge (gesture exclusion); back works everywhere else on both edges.
  */
 class Edge {
-    static final int MAX = 12;   // recent apps listed
+    /** Where the apps go on the wheel, newest first, in degrees (0 = right, 90 = up): straight in, then fanning out. */
+    static final int[] SLOTS = {180, 150, 210, 120, 240, 90, 270};
+    static final int DARK = 0x202124;
     final Launcher l;
     Context c;                   // window context for our overlay windows: they live on when the launcher is behind
     WindowManager wm;
     Handle handle;
-    FrameLayout panel;           // the recent apps, while open
-    ValueAnimator fade;
-    float shown;                 // 0 closed .. 1 open
+    Wheel wheel;                 // the recent apps, while open
     final OnBackInvokedCallback back = () -> close(true);
 
     Edge(Launcher l) { this.l = l; }
@@ -112,131 +114,269 @@ class Edge {
         List<Launcher.App> out = new ArrayList<>();
         for (String p : newest) {
             Launcher.App a = byPackage.get(p);   // only apps with an icon to open: not the launcher, not Android itself
-            if (a != null && !p.equals(front) && !p.equals(l.getPackageName()) && out.size() < MAX) out.add(a);
+            if (a != null && !p.equals(front) && !p.equals(l.getPackageName()) && out.size() < SLOTS.length) out.add(a);
         }
         return out;
     }
 
-    /** The recent apps, in a column beside the handle. Tap one to switch to it; tap beside it or go back to close. */
-    void open() {
-        if (panel != null || handle == null) return;
+    /** Opens the wheel around where the thumb came in. held: it is still down, and picks by where it lets go. */
+    void open(float y, boolean held) {
+        if (wheel != null || handle == null) return;
         List<Launcher.App> recent = recent();
         Log.i("uchikado", "edge: " + (recent == null ? "no usage access" : recent.size() + " recent app(s)"));
-        LinearLayout list = new LinearLayout(c);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(l.dp(6), l.dp(10), l.dp(6), l.dp(10));
-        if (recent == null) list.addView(note("Allow usage access to see recent apps", () -> {
-            close(false);
-            settings(Settings.ACTION_USAGE_ACCESS_SETTINGS);
-        }));
-        else if (recent.isEmpty()) list.addView(note("No recent apps", null));
-        else for (Launcher.App a : recent) {
-            TextView t = l.label(c);
-            t.setText(a.label);
-            t.setCompoundDrawables(null, a.icon(), null, null);
-            t.setBackground(ripple());
-            t.setOnClickListener(v -> {
-                l.launch(a, v, new Rect(0, 0, v.getWidth(), v.getHeight()));
-                close(false);
-            });
-            list.addView(t, new LinearLayout.LayoutParams(l.dp(88), -2));
+        Wheel w = wheel = new Wheel(recent, y, held);
+        wm.addView(w, w.lp);
+        if (!held) {   // tapped: it stays open, and back closes it
+            OnBackInvokedDispatcher d = w.findOnBackInvokedDispatcher();
+            if (d != null) d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
         }
-        ScrollView card = new ScrollView(c);
-        card.setVerticalScrollBarEnabled(false);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xE6202124);
-        bg.setCornerRadius(l.dp(28));
-        card.setBackground(bg);
-        card.setClipToOutline(true);
-        card.addView(list);
-
-        FrameLayout p = panel = new FrameLayout(c) {
-            @Override public boolean dispatchKeyEvent(KeyEvent e) {   // back, where predictive back is off
-                if (e.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e);
-                if (e.getAction() == KeyEvent.ACTION_UP) close(true);
-                return true;
-            }
-        };
-        p.setOnClickListener(v -> close(true));   // a tap beside the list
-        p.addView(card, new FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT | Gravity.CENTER_VERTICAL));
-        p.setOnApplyWindowInsetsListener((v, in) -> {
-            Insets bars = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            int m = l.dp(12);
-            v.setPadding(bars.left + m, bars.top + m, bars.right + m, bars.bottom + m);
-            return WindowInsets.CONSUMED;
-        });
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1, -1,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, 0, PixelFormat.TRANSLUCENT);
-        lp.setFitInsetsTypes(0);   // the dim covers the whole screen; the padding above keeps the list off the bars
-        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        lp.setTitle("uchikado recents");
-        wm.addView(p, lp);
-        OnBackInvokedDispatcher d = p.findOnBackInvokedDispatcher();
-        if (d != null) d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
-        handle.setVisibility(View.INVISIBLE);
-        fadeTo(p, 1, null);
+        handle.hidden = true;   // not INVISIBLE: its window still has the thumb that opened the wheel
+        handle.invalidate();
+        w.fadeTo(1, null);
     }
 
     void close(boolean animate) {
-        if (panel == null) return;
-        FrameLayout p = panel;
-        panel = null;
-        OnBackInvokedDispatcher d = p.findOnBackInvokedDispatcher();
-        if (d != null) d.unregisterOnBackInvokedCallback(back);
-        if (handle != null) handle.setVisibility(View.VISIBLE);
-        if (animate) fadeTo(p, 0, () -> wm.removeView(p));
-        else {
+        if (wheel == null) return;
+        Wheel w = wheel;
+        wheel = null;
+        if (!w.held) {
+            OnBackInvokedDispatcher d = w.findOnBackInvokedDispatcher();
+            if (d != null) d.unregisterOnBackInvokedCallback(back);
+        }
+        if (handle != null) {
+            handle.hidden = false;
+            handle.invalidate();
+        }
+        if (animate) {
+            w.lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            wm.updateViewLayout(w, w.lp);   // while it fades, it takes no touches and gives the focus back
+            w.fadeTo(0, () -> wm.removeView(w));
+        } else {
+            if (w.fade != null) w.fade.cancel();
+            wm.removeView(w);
+        }
+    }
+
+    /**
+     * The recent apps on the left half of a wheel, one every 30°, around the point where the thumb came in from the
+     * edge: the newest straight in, older ones above and below. As in Blender's pie menus, the app in the thumb's
+     * direction from the middle is lit, however far the thumb goes; in the middle, none is. Opened by a tap, it stays
+     * open: touch an app, or start in the middle and aim; let go to switch to it. Elsewhere, or back, closes it.
+     */
+    class Wheel extends View {
+        final List<Launcher.App> apps;   // null: no usage access, and one item that asks for it instead
+        final boolean held;              // the thumb that opened it is still down, on the handle
+        final WindowManager.LayoutParams lp;
+        final float r = l.dp(120), hub = l.dp(36), cx, cy;   // radius of the icons and of the middle; the middle
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        final int[] at = new int[2];
+        Drawable gear;          // the icon that asks for usage access
+        boolean aiming = true;  // this touch picks by direction from the middle, else by the icon under the finger
+        int lit = -1;           // the app picked if the finger lets go now
+        float shown;            // 0 closed .. 1 open
+        ValueAnimator fade;
+
+        /** y: screen height where the thumb came in. The wheel goes as close to it as the screen allows. */
+        Wheel(List<Launcher.App> apps, float y, boolean held) {
+            super(c);
+            this.apps = apps;
+            this.held = held;
+            WindowMetrics m = wm.getCurrentWindowMetrics();
+            Rect b = m.getBounds();
+            Insets bars = m.getWindowInsets().getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            float reach = r + l.dp(36), top = b.top + bars.top + reach, bottom = b.bottom - bars.bottom - reach;
+            cx = b.right - hub;   // the middle touches the edge, under the thumb
+            cy = top > bottom ? (top + bottom) / 2 : Math.max(top, Math.min(bottom, y));
+            // held: the touch stays with the handle, and the focus with the app below. Tapped: it takes both
+            lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, held
+                    ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE : 0,
+                    PixelFormat.TRANSLUCENT);
+            lp.setFitInsetsTypes(0);   // the whole screen: the dim covers the bars too
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            lp.setTitle("uchikado wheel");
+            text.setColor(Color.WHITE);
+            text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, getResources().getDisplayMetrics()));
+            text.setTextAlign(Paint.Align.CENTER);
+            if (apps == null) {
+                gear = c.getDrawable(android.R.drawable.ic_menu_preferences);
+                gear.setBounds(0, 0, l.iconSize, l.iconSize);
+            }
+        }
+
+        int count() { return apps == null ? 1 : apps.size(); }
+
+        Drawable icon(int i) { return apps == null ? gear : apps.get(i).icon(); }
+
+        float slotX(int i, float radius) { return cx + radius * (float) Math.cos(Math.toRadians(SLOTS[i])); }
+
+        float slotY(int i, float radius) { return cy - radius * (float) Math.sin(Math.toRadians(SLOTS[i])); }
+
+        /** The app in the direction of x, y from the middle (screen coordinates), at most 45° off, or -1. */
+        int aim(float x, float y) {
+            if (Math.hypot(x - cx, y - cy) < hub) return -1;
+            double a = Math.toDegrees(Math.atan2(cy - y, x - cx)), best = 45;
+            int pick = -1;
+            for (int i = 0; i < count(); i++) {
+                double off = Math.abs(((a - SLOTS[i]) % 360 + 540) % 360 - 180);
+                if (off < best) {
+                    best = off;
+                    pick = i;
+                }
+            }
+            return pick;
+        }
+
+        /** The app under x, y, or -1. */
+        int under(float x, float y) {
+            for (int i = 0; i < count(); i++) if (Math.hypot(x - slotX(i, r), y - slotY(i, r)) < l.dp(40)) return i;
+            return -1;
+        }
+
+        /** The finger is at x, y (screen coordinates): light the app it picks. */
+        void track(float x, float y) {
+            int i = aiming ? aim(x, y) : under(x, y);
+            if (i == lit) return;
+            lit = i;
+            if (i >= 0 && handle != null) handle.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            invalidate();
+        }
+
+        /** The finger let go: switch to the lit app, or close. */
+        void release() {
+            if (lit < 0) close(true);
+            else if (apps == null) {
+                close(false);
+                settings(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+            } else {
+                Launcher.App a = apps.get(lit);
+                Log.i("uchikado", "edge: switch to " + a.label);
+                getLocationOnScreen(at);
+                int x = (int) slotX(lit, r) - at[0], y = (int) slotY(lit, r) - at[1], s = l.dp(29);
+                l.launch(a, this, new Rect(x - s, y - s, x + s, y + s));   // grows from the icon
+                close(true);
+            }
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {   // opened by a tap: the next touches are its own
+            float x = e.getRawX(), y = e.getRawY();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    aiming = Math.hypot(x - cx, y - cy) < hub;   // from the middle: aim, as when sliding in
+                    track(x, y);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    track(x, y);
+                    break;
+                case MotionEvent.ACTION_UP:
+                    release();   // on no app: closes
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    track(cx, cy);
+            }
+            return true;
+        }
+
+        @Override public boolean dispatchKeyEvent(KeyEvent e) {   // back, where predictive back is off
+            if (e.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e);
+            if (e.getAction() == KeyEvent.ACTION_UP) close(true);
+            return true;
+        }
+
+        void fadeTo(float to, Runnable end) {
             if (fade != null) fade.cancel();
-            shown = 0;
-            wm.removeView(p);
+            fade = ValueAnimator.ofFloat(shown, to).setDuration(to > 0 ? 200 : 140);
+            fade.setInterpolator(new DecelerateInterpolator());
+            fade.addUpdateListener(v -> {
+                shown = (float) v.getAnimatedValue();
+                invalidate();
+            });
+            if (end != null) fade.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator a) { end.run(); }
+            });
+            fade.start();
+        }
+
+        int dark(float alpha) { return (int) (alpha * shown * 255) << 24 | DARK; }
+
+        int white(float alpha) { return (int) (alpha * shown * 255) << 24 | 0xFFFFFF; }
+
+        @Override protected void onDraw(Canvas cv) {
+            getLocationOnScreen(at);
+            cv.translate(-at[0], -at[1]);   // from here on, screen coordinates, as for touches
+            cv.drawColor(Color.argb((int) (shown * 110), 0, 0, 0));
+            int n = count();
+            float rr = r * (0.6f + 0.4f * shown);   // the icons spread out from the middle as it opens
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(dark(.9f));
+            if (n > 1) {   // the wheel: a dark band through the icons, from the highest to the lowest
+                int lo = 360, hi = 0;
+                for (int i = 0; i < n; i++) {
+                    lo = Math.min(lo, SLOTS[i]);
+                    hi = Math.max(hi, SLOTS[i]);
+                }
+                paint.setStrokeWidth(l.dp(68));
+                cv.drawArc(cx - rr, cy - rr, cx + rr, cy + rr, -hi, hi - lo, false, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            if (n == 1) cv.drawCircle(slotX(0, rr), slotY(0, rr), l.dp(34), paint);
+            cv.drawCircle(cx, cy, hub, paint);   // the middle, with a ring that points at the lit app
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(l.dp(2));
+            paint.setColor(white(.35f));
+            float ring = hub * .55f;
+            cv.drawCircle(cx, cy, ring, paint);
+            if (lit >= 0) {
+                paint.setStrokeWidth(l.dp(5));
+                paint.setColor(white(1));
+                cv.drawArc(cx - ring, cy - ring, cx + ring, cy + ring, -SLOTS[lit] - 28, 56, false, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            for (int i = 0; i < n; i++) {
+                float x = slotX(i, rr), y = slotY(i, rr), s = l.dp(i == lit ? 58 : 46) * (.7f + .3f * shown);
+                if (i == lit) {
+                    paint.setColor(white(.25f));
+                    cv.drawCircle(x, y, l.dp(36), paint);
+                }
+                Drawable d = icon(i);
+                d.setAlpha((int) (shown * 255));
+                cv.save();
+                cv.translate(x - s / 2, y - s / 2);
+                cv.scale(s / l.iconSize, s / l.iconSize);
+                d.draw(cv);
+                cv.restore();
+                d.setAlpha(255);   // the home screen draws the same icon
+            }
+            // the lit app's name, past its icon; or what the wheel is missing
+            String label = lit >= 0 && apps != null ? apps.get(lit).label
+                    : apps == null ? "Allow usage access" : n == 0 ? "No recent apps" : null;
+            if (label == null) return;
+            CharSequence t = TextUtils.ellipsize(label, text, l.dp(180), TextUtils.TruncateAt.END);
+            double a = Math.toRadians(lit >= 0 ? SLOTS[lit] : 180);
+            float w = text.measureText(t, 0, t.length()) + l.dp(28), h = l.dp(36);
+            float d = (n == 0 ? hub + l.dp(12) : rr + l.dp(44))
+                    + (float) (Math.abs(Math.cos(a)) * w / 2 + Math.abs(Math.sin(a)) * h / 2);
+            float x = cx + d * (float) Math.cos(a), y = cy - d * (float) Math.sin(a);
+            x = Math.max(w / 2 + l.dp(8), Math.min(cx + hub - w / 2 - l.dp(8), x));   // on screen
+            paint.setColor(dark(.9f));
+            cv.drawRoundRect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, h / 2, h / 2, paint);
+            text.setAlpha((int) (shown * 255));
+            cv.drawText(t, 0, t.length(), x, y - (text.ascent() + text.descent()) / 2, text);
         }
     }
 
-    void fadeTo(FrameLayout p, float to, Runnable end) {
-        if (fade != null) fade.cancel();   // ends the last one: a closing panel is removed now
-        View card = p.getChildAt(0);
-        fade = ValueAnimator.ofFloat(shown, to).setDuration(180);
-        fade.addUpdateListener(a -> {
-            shown = (float) a.getAnimatedValue();
-            p.setBackgroundColor(Color.argb((int) (shown * 120), 0, 0, 0));
-            card.setAlpha(shown);
-            card.setTranslationX((1 - shown) * l.dp(48));   // slides in from the edge
-        });
-        if (end != null) fade.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator a) { end.run(); }
-        });
-        fade.start();
-    }
-
-    TextView note(String text, Runnable click) {
-        TextView t = new TextView(c);
-        t.setText(text);
-        t.setTextColor(Color.WHITE);
-        t.setTextSize(13);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(l.dp(8), l.dp(16), l.dp(8), l.dp(16));
-        if (click != null) {
-            t.setBackground(ripple());
-            t.setOnClickListener(v -> click.run());
-        }
-        return t;
-    }
-
-    RippleDrawable ripple() {
-        GradientDrawable mask = new GradientDrawable();
-        mask.setColor(Color.WHITE);
-        mask.setCornerRadius(l.dp(20));
-        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, mask);
-    }
-
-    /** The bar at the edge. Its window is a thin strip: everywhere else, touches go to the app below. */
+    /**
+     * The bar at the edge. Its window is a thin strip: everywhere else, touches go to the app below. On the strip, it
+     * keeps Android's back gesture off, so that a slide in from it opens the wheel instead.
+     */
     class Handle extends View {
-        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(20), l.dp(112),
+        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(24), l.dp(112),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        boolean moving, decided;   // decided: the finger moved, and it was either along the edge or sideways
+        boolean moving, hidden;   // moving: held still, then dragged up or down. hidden: the wheel is open
         float x0, y0;
         int startY;
         final Runnable hold = () -> {    // held still: from now on it follows the finger
@@ -254,7 +394,13 @@ class Edge {
             lp.setTitle("uchikado edge");
         }
 
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            // no back gesture from this strip (Android allows up to 200dp of each edge): a slide in is ours
+            setSystemGestureExclusionRects(List.of(new Rect(0, 0, right - left, bottom - top)));
+        }
+
         @Override protected void onDraw(Canvas cv) {
+            if (hidden) return;
             float w = l.dp(moving ? 6 : 4), h = l.dp(64), rim = l.dp(1);
             float x = getWidth() - l.dp(4) - w, y = (getHeight() - h) / 2;
             paint.setColor(0x40000000);   // a dark rim, so it shows on light screens too
@@ -264,30 +410,33 @@ class Edge {
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
-            float dx = e.getRawX() - x0, dy = e.getRawY() - y0;
-            boolean still = Math.hypot(dx, dy) <= l.slop;
+            float x = e.getRawX(), y = e.getRawY();
+            boolean still = Math.hypot(x - x0, y - y0) <= l.slop, sliding = wheel != null && wheel.held;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    x0 = e.getRawX();
-                    y0 = e.getRawY();
+                    x0 = x;
+                    y0 = y;
                     startY = lp.y;
-                    moving = decided = false;
+                    moving = false;
                     postDelayed(hold, ViewConfiguration.getLongPressTimeout());
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (moving) moveTo(startY + dy);
-                    else if (!still && !decided) {
-                        decided = true;
+                    if (moving) moveTo(startY + y - y0);
+                    else if (sliding) wheel.track(x, y);
+                    else if (!still) {   // slid in (any way): the wheel opens around where the thumb came in
                         removeCallbacks(hold);
-                        if (Math.abs(dy) > Math.abs(dx)) open();   // along the edge (sideways is back's)
+                        open(y0, true);
+                        if (wheel != null) wheel.track(x, y);
                     }
                     break;
                 case MotionEvent.ACTION_UP:
-                    if (!moving && !decided && still) open();   // a tap
-                    // fall through
-                case MotionEvent.ACTION_CANCEL:                  // also: the back gesture took over
+                case MotionEvent.ACTION_CANCEL:   // cancel: the touch was taken away, by back or a system gesture
                     removeCallbacks(hold);
+                    boolean up = e.getActionMasked() == MotionEvent.ACTION_UP;
                     if (moving) l.prefs.edit().putFloat("edgeY", lp.y / getResources().getDisplayMetrics().density).apply();
+                    else if (sliding && up) wheel.release();
+                    else if (sliding) close(true);
+                    else if (up && still) open(y0, false);   // a tap: the wheel stays open
                     moving = false;
                     invalidate();
             }
