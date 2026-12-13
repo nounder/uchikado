@@ -570,7 +570,9 @@ public class Launcher extends Activity {
                         else notifications();
                     }
                     if (mode == 1) {
-                        scroll = scroll0 + (x - x0) / pw;   // pulled right: the pages on the left come in
+                        // pulled right: the pages on the left come in. Never past the first or last: with one
+                        // page (or pair) it stays still, no bounce. Dragging an app adds a page to go to
+                        scroll = Math.max(0, Math.min(pages() - panes, scroll0 + (x - x0) / pw));
                         invalidate();
                     }
                     break;
