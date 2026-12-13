@@ -11,8 +11,9 @@ It targets Android 16 (API 36, compiled against the newest Android 16 SDK, 36.1)
 
 More in [`screenshots/`](screenshots), taken on an Android 16 Pixel Fold emulator.
 
-- **Home**: starts empty. Pages of a 4×5 grid with dots underneath. Swipe sideways to change page.
+- **Home**: starts empty. Pages of a 5×7 grid with dots underneath, icons without names (hold an empty spot to turn names on). Swipe sideways to change page.
 - **Unfolded foldable** (any screen at least 600dp wide and 500dp tall): two adjacent pages side by side. Folded, the cover screen shows one page.
+- **Swipe down**: the notifications. A swipe up or down counts once it covers 80 dp (about 1.3 cm), so a touch that slips opens nothing.
 - **Swipe up**: the keyboard opens on a search field and all apps are listed, filtered as you type. The keyboard's Go key opens the first result. Dismissing the keyboard (or pressing back or home) returns to the home screen.
 - **Hold an app**: a popover with the app's own actions (its shortcuts), *Add to home* (*Remove from home* on the home screen) and *Uninstall*.
 - **Hold and move**: drag the app to any home cell. Dropping it on another app swaps the two. Hold it at the left or right edge to change page; past the last page a new one appears.

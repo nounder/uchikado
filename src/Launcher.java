@@ -3,6 +3,7 @@ package app.uchikado;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityOptions;
+import android.app.StatusBarManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -43,14 +44,15 @@ import java.util.*;
 /**
  * A minimal home screen.
  * Home: pages of pinned apps (empty at first), page dots, drag and drop; two pages side by side when unfolded.
- * Swipe up: search all apps, keyboard open. Dismissing the keyboard goes back home.
+ * Swipe up: search all apps, keyboard open. Dismissing the keyboard goes back home. Swipe down: the notifications.
  * Foldables: detected by their hinge sensor, which also gives the posture (folded, half open, open).
  * Hold an app: its app actions (shortcuts), add to / remove from home, uninstall. Hold and move: drag it.
- * Hold an empty spot: the edge handle on or off (see Edge: recent apps from the side of the screen, over any app).
+ * Hold an empty spot: app names on or off, the edge handle on or off (see Edge: recent apps from the side of the screen, over any app).
  */
 @SuppressWarnings("deprecation")
 public class Launcher extends Activity {
-    static final int COLS = 4, ROWS = 5, PER = COLS * ROWS;   // one home page
+    // One home page. Cells come out about square on a foldable's either screen, so icons are as far apart down as across.
+    static final int COLS = 5, ROWS = 7, PER = COLS * ROWS;
 
     final Map<String, App> apps = new HashMap<>();  // "package/.Activity" -> app
     final List<App> sorted = new ArrayList<>();     // all apps by label
@@ -68,6 +70,7 @@ public class Launcher extends Activity {
     PopupMenu menu;
     ValueAnimator fade;
     boolean searching, imeShown, dragging;
+    boolean names;        // app names under the home icons: off unless turned on
     float shown, downX, downY;
     String held;          // app being held (popup open) or dragged
     int heldFrom;         // its home slot, -1 if it comes from search
@@ -118,7 +121,8 @@ public class Launcher extends Activity {
         super.onCreate(state);
         la = getSystemService(LauncherApps.class);
         prefs = getPreferences(MODE_PRIVATE);
-        Collections.addAll(slots, prefs.getString("slots", "").split("\n", -1));
+        loadSlots();
+        names = prefs.getBoolean("names", false);
         iconSize = dp(56);
         slop = ViewConfiguration.get(this).getScaledTouchSlop();
         sensors = getSystemService(SensorManager.class);
@@ -285,6 +289,16 @@ public class Launcher extends Activity {
         fade.start();
     }
 
+    /** The notification shade, as a swipe down from the status bar opens it. Not public API, but launchers have long
+     *  used it and Android lets apps call it (with the EXPAND_STATUS_BAR permission). */
+    void notifications() {
+        try {
+            StatusBarManager.class.getMethod("expandNotificationsPanel").invoke(getSystemService(StatusBarManager.class));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.w("uchikado", "notifications: " + e);
+        }
+    }
+
     void showKeyboard() {
         query.requestFocus();
         query.post(() -> { if (searching) getWindow().getInsetsController().show(WindowInsets.Type.ime()); });
@@ -362,6 +376,12 @@ public class Launcher extends Activity {
     /** Popup for an empty spot on the home screen: the launcher's settings. */
     void homeMenu(View at) {
         menu = new PopupMenu(this, at);
+        menu.getMenu().add("App names").setCheckable(true).setChecked(names).setOnMenuItemClickListener(i -> {
+            names = !names;
+            prefs.edit().putBoolean("names", names).apply();
+            home.invalidate();
+            return true;
+        });
         menu.getMenu().add("Edge handle").setCheckable(true).setChecked(edge.shown())
                 .setOnMenuItemClickListener(i -> { edge.toggle(); return true; });
         menu.setOnDismissListener(p -> menu = null);
@@ -396,8 +416,21 @@ public class Launcher extends Activity {
     void put(int s, String key) {
         while (slots.size() <= s) slots.add("");
         slots.set(s, key);
-        prefs.edit().putString("slots", String.join("\n", slots)).apply();
+        prefs.edit().putString("slots", String.join("\n", slots)).putInt("cols", COLS).putInt("rows", ROWS).apply();
         home.invalidate();
+    }
+
+    /** The saved home layout. One saved on a smaller grid (4×5, before "cols" and "rows" were saved too) keeps each
+     *  app's page, row and column; the grid only ever grew. */
+    void loadSlots() {
+        String[] saved = prefs.getString("slots", "").split("\n", -1);
+        int cols = prefs.getInt("cols", 4), per = cols * prefs.getInt("rows", 5);
+        for (int s = 0; s < saved.length; s++) {
+            if (saved[s].isEmpty()) continue;
+            int to = s / per * PER + s % per / cols * COLS + s % cols;
+            while (slots.size() <= to) slots.add("");
+            slots.set(to, saved[s]);
+        }
     }
 
     TextView label(Context c) {
@@ -416,7 +449,7 @@ public class Launcher extends Activity {
 
     /** The home screen, drawn directly: one page per pane, two panes (adjacent pages) on wide screens. */
     class Home extends View {
-        int panes = 1, mode;   // mode of the current touch: 0 undecided, 1 paging, 2 vertical, 3 holding
+        int panes = 1, mode;   // mode of the current touch: 0 undecided, 1 paging, 2 vertical, 3 holding, 4 swiped
         float pw, cw, ch;      // page, cell width and cell height
         float scroll;          // index of the leftmost visible page
         float x0, y0, scroll0, dragX, dragY;
@@ -494,14 +527,15 @@ public class Launcher extends Activity {
             }
         }
 
-        void drawApp(Canvas c, App a, float cx, float cy) {
-            float k = Math.min(1, Math.min(cw * .75f, ch * .6f) / iconSize), size = iconSize * k;
-            float top = cy - (size + dp(6) + text.getTextSize()) / 2;
+        void drawApp(Canvas c, App a, float cx, float cy) {   // the icon, and its name under it if names are on
+            float k = Math.min(1, Math.min(cw * .75f, ch * (names ? .6f : .75f)) / iconSize), size = iconSize * k;
+            float top = cy - (size + (names ? dp(6) + text.getTextSize() : 0)) / 2;
             c.save();
             c.translate(cx - size / 2, top);
             c.scale(k, k);
             a.icon().draw(c);
             c.restore();
+            if (!names) return;
             CharSequence name = TextUtils.ellipsize(a.label, text, cw - dp(8), TextUtils.TruncateAt.END);
             c.drawText(name, 0, name.length(), cx, top + size + dp(4) + text.getTextSize(), text);
         }
@@ -523,7 +557,12 @@ public class Launcher extends Activity {
                     if (mode == 0 && Math.hypot(x - x0, y - y0) > slop) {
                         removeCallbacks(longPress);
                         mode = Math.abs(x - x0) > Math.abs(y - y0) ? 1 : 2;
-                        if (mode == 2 && y < y0) search(true);   // swipe up
+                    }
+                    if (mode == 2 && Math.abs(y - y0) > dp(80)) {   // only a real swipe, not a touch that slips
+                        mode = 4;
+                        Log.i("uchikado", y < y0 ? "swipe up: search" : "swipe down: notifications");
+                        if (y < y0) search(true);
+                        else notifications();
                     }
                     if (mode == 1) {
                         scroll = scroll0 - (x - x0) / pw;

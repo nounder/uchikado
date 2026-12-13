@@ -8,6 +8,8 @@
     <!-- the edge handle: drawn over other apps ("Display over other apps"), lists recently used apps ("Usage access") -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- a swipe down on the home screen opens the notifications -->
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- lets us see every launchable app (Android 11+ package visibility) -->
     <queries>
         <intent>

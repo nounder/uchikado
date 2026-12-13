@@ -128,8 +128,9 @@ $adb install -r build/uchikado.apk > /dev/null
 $adb install -r build/demo-app/demo.apk > /dev/null
 $adb shell appops set app.uchikado SYSTEM_ALERT_WINDOW allow   # "Display over other apps"
 $adb shell appops set app.uchikado GET_USAGE_STATS allow       # "Usage access"
-{ # home screen: 8 apps on page 1, 4 on page 2 (slot = page * 20 + row * 4 + column)
-  echo '<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map><string name="slots">com.android.chrome/com.google.android.apps.chrome.Main'
+{ # home screen: 8 apps on page 1, 4 on page 2 (slot = page * 35 + row * 5 + column)
+  echo '<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map><int name="cols" value="5" /><int name="rows" value="7" />'
+  echo '<string name="slots">com.android.chrome/com.google.android.apps.chrome.Main'
   echo 'com.google.android.calendar/com.android.calendar.AllInOneActivity'
   echo 'com.android.camera2/com.android.camera.CameraLauncher'
   echo 'com.google.android.deskclock/com.android.deskclock.DeskClock'
@@ -137,7 +138,7 @@ $adb shell appops set app.uchikado GET_USAGE_STATS allow       # "Usage access"
   echo 'com.google.android.apps.maps/com.google.android.maps.MapsActivity'
   echo 'com.google.android.apps.photos/.home.HomeActivity'
   echo 'com.android.settings/.Settings'
-  for i in 8 9 10 11 12 13 14 15 16 17 18 19; do echo; done
+  for i in $(seq 8 34); do echo; done
   echo 'com.google.android.youtube/.app.honeycomb.Shell$HomeActivity'
   echo 'com.google.android.documentsui/com.android.documentsui.LauncherActivity'
   echo 'com.google.android.apps.messaging/.ui.ConversationListActivity'
@@ -148,8 +149,8 @@ $adb logcat -c
 $adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME > /dev/null
 statusbar
 
-# --- the scenario. Coordinates are pixels of this emulator: inside 2208x1840 (two pages of 4x5 cells,
-# 276x315 px, from y=70), cover screen 1080x2092 (one page, cells 270x359 px, from y=110).
+# --- the scenario. Coordinates are pixels of this emulator: inside 2208x1840 (two pages of 5x7 cells,
+# 221x225 px, from y=70), cover screen 1080x2092 (one page, cells 216x256 px, from y=110).
 IN=4619827259835644672 CO=4619827551948147201   # display ids: inside and cover screen
 rm -rf "$OUT" && mkdir -p "$OUT"
 sh() { $adb shell "$@"; }
@@ -162,6 +163,7 @@ stop() { sleep 0.5; sh pkill -INT screenrecord; wait $rec; $adb pull /sdcard/$1.
 until_shown() {   # wait (at most 10 s) for an app's window, then for its animation
   n=0; until sh dumpsys window | grep -q "mCurrentFocus=.*$1" || [ $((n += 1)) -gt 40 ]; do sleep 0.2; done; sleep 0.6
 }
+focus() { sh dumpsys window | grep -m1 mCurrentFocus; }
 until_logged() {  # wait (at most 10 s) for the launcher to log $1, then for the screen to settle
   n=0; until $adb logcat -d -s uchikado | grep -q "$1" || [ $((n += 1)) -gt 40 ]; do sleep 0.2; done; sleep ${2:-0.6}
 }
@@ -174,14 +176,14 @@ drag() {   # drag from x1 y1 to x2 y2, stay there for $5 small moves (~0.2 s eac
 
 D=$IN; sleep 0.5; shot unfolded-home
 record 1104x920 unfolded
-drag 414 568 1242 568 1 drag                        # Maps, left page -> right page
+drag 110 408 1214 408 1 drag                        # Maps, left page -> right page
 sh input swipe 1104 1500 1104 700 150; sleep 0.7    # swipe up: search
 shot unfolded-search
 typing co; sleep 0.5; shot unfolded-search-typing
 hold 123 368; sleep 0.4; shot hold-in-search        # hold Contacts
 tap 162 724; sleep 0.5                              # Add to home
 sh input keyevent KEYCODE_BACK; sleep 0.8           # keyboard down: back home
-hold 2070 236; sleep 0.4; shot hold-on-home         # hold Phone
+hold 1877 183; sleep 0.4; shot hold-on-home         # hold Phone
 sh input keyevent KEYCODE_BACK; sleep 0.4
 sh input swipe 1104 1500 1104 700 150; sleep 0.7
 typing dem; sleep 0.4; hold 123 368; sleep 0.4; shot hold-uninstall
@@ -193,6 +195,12 @@ $adb emu fold > /dev/null; until_logged "page(s), folded" 1; sh input keyevent K
 n=0; while sh dumpsys window windows | grep -q "u0 Toast}" && [ $((n += 1)) -lt 20 ]; do sleep 0.2; done   # "Uninstalled"
 D=$CO; shot folded-home
 record 540x1046 folded
+swipes() { $adb logcat -d -s uchikado | grep -c "swipe " || true; }
+before=$(swipes)
+sh input swipe 540 1000 540 1100 150; sh input swipe 540 1100 540 1000 150; sleep 0.5   # short swipes: nothing
+short=$(($(swipes) - before))
+sh input swipe 540 700 540 1500 150; sleep 1; shot folded-notifications; shade=$(focus)   # swipe down: notifications
+sh cmd statusbar collapse; sleep 0.8
 sh input swipe 900 1200 150 1200 150; sleep 0.8     # next page
 sh input swipe 150 1200 900 1200 150; sleep 0.8     # and back
 sh input swipe 540 1600 540 800 150; sleep 0.7      # search
@@ -201,11 +209,10 @@ sh input swipe 540 450 540 1000 300; sleep 0.8      # and up
 typing set; sleep 0.5; shot folded-search
 tap 995 1881; until_shown settings.Settings         # the keyboard's Go key opens the first result
 sh input keyevent KEYCODE_HOME; sleep 0.7
-drag 135 673 1060 673 12 folded-drag                # hold Gmail at the right edge: pages turn, a new one appears
+drag 324 494 1060 494 12 folded-drag                # hold Photos at the right edge: pages turn, a new one appears
 stop folded
 
 # the edge handle (right edge, 1027-1080 x 899-1193 here): use a few apps, then switch between them from the edge
-focus() { sh dumpsys window | grep -m1 mCurrentFocus; }
 for c in com.google.android.calendar/com.android.calendar.AllInOneActivity \
          com.google.android.documentsui/com.android.documentsui.LauncherActivity \
          com.google.android.deskclock/com.android.deskclock.DeskClock; do sh am start -W -n $c > /dev/null; done
@@ -226,7 +233,7 @@ $adb emu unfold > /dev/null; sleep 1; $adb emu sensor set hinge-angle0 90 > /dev
 D=$IN; shot half-open-home
 
 # --- checks
-log=$($adb logcat -d -s uchikado | grep -E 'fold:|screen |edge:' | sed 's/.*uchikado: //')
+log=$($adb logcat -d -s uchikado | grep -E 'fold:|screen |swipe |notifications:|edge:' | sed 's/.*uchikado: //')
 checks="" failed=0
 check() {
   if eval "$2" > /dev/null 2>&1; then r="✓ $1"; checks="$checks<li>$r</li>"; else r="✗ $1"; checks="$checks<li class=bad>$r</li>"; failed=1; fi
@@ -238,6 +245,8 @@ check "No crash" '[ -z "$crash" ]'
 check "Open: two pages side by side" 'echo "$log" | grep -q "2 page(s), open"'
 check "Folded: one page on the cover screen" 'echo "$log" | grep -q "1 page(s), folded"'
 check "Half open detected" 'echo "$log" | grep -q "fold: half open"'
+check "Short swipes up and down do nothing" '[ "$short" = 0 ]'
+check "Swipe down opened the notifications" 'echo "$shade" | grep -q NotificationShade'
 check "Add to home put Contacts on the home screen" '$adb shell run-as app.uchikado cat shared_prefs/Launcher.xml | grep -q contacts'
 check "Uninstall removed Demo App" '! $adb shell pm list packages | grep -q com.example.demo'
 check "Go opened Settings" '$adb logcat -d | grep -q "START u0.*cmp=com.android.settings/.Settings"'
@@ -277,10 +286,10 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Videos</h2>
 <div class="row videos">
 <figure><video src="unfolded.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Unfolded:</b> drag an app to the other page, swipe up and type, hold an app and add it to home, dismiss the keyboard, hold a home icon, uninstall an app.</figcaption></figure>
-<figure><video src="folded.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Folded:</b> change page, search, scroll, type, Go opens Settings, hold an app at the edge to make a new page.</figcaption></figure>
+<figure><video src="folded.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Folded:</b> short swipes do nothing, swipe down for the notifications, change page, search, scroll, type, Go opens Settings, hold an app at the edge to make a new page.</figcaption></figure>
 </div>
 <h2>Search</h2>
-<div class="row">$(fig unfolded-search "Swipe up:" "the keyboard opens on all apps.")$(fig unfolded-search-typing "Type:" "results narrow as you type.")$(fig folded-search "Folded:" "the same on the cover screen.")</div>
+<div class="row">$(fig unfolded-search "Swipe up:" "the keyboard opens on all apps.")$(fig unfolded-search-typing "Type:" "results narrow as you type.")$(fig folded-search "Folded:" "the same on the cover screen.")$(fig folded-notifications "Swipe down:" "the notifications.")</div>
 <h2>Hold an app</h2>
 <div class="row">$(fig hold-in-search "In search:" "app actions and add to home.")$(fig hold-on-home "On home:" "app actions and remove from home.")$(fig hold-uninstall "Installed app:" "uninstall too.")$(fig uninstall-dialog "Uninstall:" "Android's own dialog.")</div>
 <h2>Drag and fold</h2>
