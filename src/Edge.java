@@ -35,8 +35,8 @@ import android.window.OnBackInvokedDispatcher;
 import java.util.*;
 
 /**
- * The edge handle: a small bar on the right edge of the screen, for the right thumb, over every app (needs "Display
- * over other apps"). Slide in from it and keep the thumb down: a wheel of recent apps (needs "Usage access") opens
+ * The edge handle: an invisible strip on the right edge of the screen, for the right thumb, over every app (needs
+ * "Display over other apps"). Slide in from it and keep the thumb down: a wheel of recent apps (needs "Usage access") opens
  * around where it came in, like Blender's pie menus. The app in the thumb's direction grows; let go to switch to it,
  * or let go back in the middle to switch to none. Straight in is free: pull a little and let go to go back, or on
  * beyond the wheel's arc to go home (both through the Back accessibility service). Tap the handle: the same wheel
@@ -157,8 +157,6 @@ class Edge {
             OnBackInvokedDispatcher d = w.findOnBackInvokedDispatcher();
             if (d != null) d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
         }
-        handle.hidden = true;   // not INVISIBLE: its window still has the thumb that opened the wheel
-        handle.invalidate();
         w.fadeTo(1, null);
     }
 
@@ -169,10 +167,6 @@ class Edge {
         if (!w.held) {
             OnBackInvokedDispatcher d = w.findOnBackInvokedDispatcher();
             if (d != null) d.unregisterOnBackInvokedCallback(back);
-        }
-        if (handle != null) {
-            handle.hidden = false;
-            handle.invalidate();
         }
         if (animate) {
             w.lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
@@ -443,23 +437,21 @@ class Edge {
     }
 
     /**
-     * The bar at the edge. Its window is a thin strip: everywhere else, touches go to the app below. On the strip, it
-     * keeps Android's back gesture off, so that a slide in from it opens the wheel instead. 200 dp tall: the most of
-     * an edge Android lets an app keep back off.
+     * The handle: an invisible strip at the edge, a window of its own; everywhere else, touches go to the app below.
+     * On the strip, it keeps Android's back gesture off, so that a slide in from it opens the wheel instead. 200 dp
+     * tall: the most of an edge Android lets an app keep back off.
      */
     class Handle extends View {
         final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(24), l.dp(200),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        boolean moving, hidden;   // moving: held still, then dragged up or down. hidden: the wheel is open
+        boolean moving;   // held still, then dragged up or down
         float x0, y0;
         int startY;
         final Runnable hold = () -> {    // held still: from now on it follows the finger
             moving = true;
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            invalidate();
         };
 
         Handle() {
@@ -474,16 +466,6 @@ class Edge {
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             // no back gesture from this strip (Android allows up to 200dp of each edge): a slide in is ours
             setSystemGestureExclusionRects(List.of(new Rect(0, 0, right - left, bottom - top)));
-        }
-
-        @Override protected void onDraw(Canvas cv) {
-            if (hidden) return;
-            float w = l.dp(moving ? 6 : 4), h = l.dp(192), rim = l.dp(1);
-            float x = getWidth() - l.dp(4) - w, y = (getHeight() - h) / 2;
-            paint.setColor(0x40000000);   // a dark rim, so it shows on light screens too
-            cv.drawRoundRect(x - rim, y - rim, x + w + rim, y + h + rim, w / 2 + rim, w / 2 + rim, paint);
-            paint.setColor(moving ? Color.WHITE : 0xB3FFFFFF);
-            cv.drawRoundRect(x, y, x + w, y + h, w / 2, w / 2, paint);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
@@ -515,7 +497,6 @@ class Edge {
                     else if (sliding) close(true);
                     else if (up && still) open(x0, y0, false);   // a tap: the wheel stays open
                     moving = false;
-                    invalidate();
             }
             return true;
         }
@@ -524,7 +505,6 @@ class Edge {
             int max = wm.getCurrentWindowMetrics().getBounds().height() / 2 - lp.height / 2 - l.dp(48);
             lp.y = (int) Math.max(-max, Math.min(max, y));
             wm.updateViewLayout(this, lp);
-            invalidate();
         }
     }
 }

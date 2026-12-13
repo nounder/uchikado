@@ -223,7 +223,6 @@ for c in com.google.android.calendar/com.android.calendar.AllInOneActivity \
          com.google.android.documentsui/com.android.documentsui.LauncherActivity \
          com.google.android.deskclock/com.android.deskclock.DeskClock; do sh am start -W -n $c > /dev/null; done
 record 540x1046 edge
-shot edge-handle                                    # Clock, with the handle at the right edge
 sh input motionevent DOWN 1070 1046                 # slide in from the handle, down and in, and keep the finger down:
 for p in "1040 1062" "990 1092" "930 1130" "870 1170" "820 1200" "818 1202"; do sh input motionevent MOVE $p; done
 sleep 0.6; shot edge-wheel; wheel=$(sh dumpsys window windows | grep -m1 'uchikado wheel')   # Calendar grows
@@ -320,10 +319,10 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Drag and fold</h2>
 <div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
 <h2>Edge handle</h2>
-<p>A bar at the right edge, over every app. Slide in from it and keep the thumb down: a wheel of recent apps opens around it. The app the thumb points at grows; let go to switch to it. Straight in is free: pull a little and let go to go back, or on beyond the arc to go home. Back still works everywhere else on the edge.</p>
+<p>An invisible strip at the right edge, over every app. Slide in from it and keep the thumb down: a wheel of recent apps opens around it. The app the thumb points at grows; let go to switch to it. Straight in is free: pull a little and let go to go back, or on beyond the arc to go home. Back still works everywhere else on the edge.</p>
 <div class="row four">
 <figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> slide in to Calendar, a very short pull (nothing), a pull (back to Clock), tap and pick Calendar, the wheel again over Clock, back closes it, back from the edge, a pull beyond the arc (home).</figcaption></figure>
-$(fig edge-handle "Over any app:" "the bar at the right edge, here over Clock.")$(fig edge-wheel "Slide in, keep the thumb down:" "recent apps above and below straight in. Calendar grows: let go to switch.")$(fig edge-pull "Straight in:" "the back arrow. Let go: back.")$(fig edge-home "Beyond the arc:" "a house. Let go: home.")$(fig edge-tap "Tap it:" "the wheel stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
+$(fig edge-wheel "Slide in, keep the thumb down:" "recent apps above and below straight in. Calendar grows: let go to switch.")$(fig edge-pull "Straight in:" "the back arrow. Let go: back.")$(fig edge-home "Beyond the arc:" "a house. Let go: home.")$(fig edge-tap "Tap it:" "the wheel stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
 <pre>$log</pre>
 $([ -z "$crash" ] || echo "<h2>Crash</h2><pre>$crash</pre>")
 </main></body></html>
