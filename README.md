@@ -12,11 +12,10 @@ A minimal Android home screen for phones and foldables, built from the command l
 - **Widgets**. Hold an empty spot and choose *Add widget*. Widgets use their default size. Hold a widget and choose *Remove from home* to remove it.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
-- **Edge handle**. Swipe left from the right edge near the top or bottom, about 15% of the screen height from either end. Keep your thumb down and slide up for recent apps or down for the first home page. Release on an icon to switch apps. Tap the handle to keep the picker open.
-- **Predictive Back** works from the right edge in the middle. In supported apps you can preview the previous screen, ease back to cancel, or release to go back.
-- **Picker Back and Home**. Pull straight left from either end of the handle. Release when the arrow appears for Back or pull farther until it becomes a house for Home. You can also start just inside Android’s Back gesture area anywhere along the handle. With three-button navigation the picker uses the whole handle. On Android 14 and later, swiping Back on a tap-open picker also lets you peek behind it.
-
-The handle runs from 10% to 90% of screen height. With gesture navigation, Android allows 200 dp of the edge to be reserved for app gestures. The first and last 80 dp of the handle open the picker from the bezel. The remaining 40 dp keep the shortcut in the center, starting 12 dp inward.
+- **Edge handle**. Swipe in anywhere along the right edge. The invisible handle is fixed, 24 dp wide and as tall as the screen. Android still reserves touches on its system bars.
+- **Switch apps**. Slide up from the handle for recent apps or down for the first home page. Release on an icon to switch apps. Tap the handle to keep the picker open.
+- **Picker Back and Home**. Pull straight left from anywhere on the handle. Release when the arrow appears for Back or pull farther until it becomes a house for Home.
+- **Predictive Back** works from the left edge. In supported apps you can preview the previous screen, ease back to cancel, or release to go back. On Android 14 and later, swiping Back on a tap-open picker also lets you peek behind it.
 
 Android needs the original swipe to animate another app. The picker’s own Back and Home actions run on release through the *Uchikado back* accessibility service. Uchikado uses that service only for those two actions. It has no screenshot or window-content access. The handle also needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Apps that hide overlays, like Settings and Files, show no handle.
 

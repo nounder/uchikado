@@ -37,9 +37,9 @@ class EdgeCheck {
         return x;
     }
 
-    // Leftmost bright pixel of Clock's Settings heading, skipping the underlying app.
+    // Rightmost bright pixel of the Settings heading, clear of Clock on the left.
     static int headingX(BufferedImage image) {
-        for (int x = 28; x < 100; x++)
+        for (int x = 260; x > 160; x--)
             for (int y = 190; y < 285; y++)
                 if ((image.getRGB(x, y) >> 8 & 255) > 145) return x;
         throw new AssertionError("Missing Settings heading");
@@ -56,7 +56,7 @@ class EdgeCheck {
             int near = headingX(ImageIO.read(new File(path + "settings-near.png")));
             int far = headingX(ImageIO.read(new File(path + "settings-far.png")));
             int restored = headingX(ImageIO.read(new File(path + "settings-restored.png")));
-            if (far < near + 5 || near < restored + 5 || Math.abs(restored - 32) > 3)
+            if (far < near + 5 || near < restored + 5 || Math.abs(restored - 201) > 3)
                 throw new AssertionError("Settings heading " + near + " → " + far + " → " + restored);
         } else if (args[1].equals("change")) {
             int enabled = contrast(ImageIO.read(new File(path + "enabled.png")), 497, 96);

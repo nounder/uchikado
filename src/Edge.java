@@ -7,7 +7,6 @@ import android.animation.ValueAnimator;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -43,8 +42,7 @@ import java.util.function.Consumer;
  * "Display over other apps"). Slide in from it and keep the thumb down: the picker opens (see Picker). Above the
  * thumb, Android's recent apps that are not on the first home page; below it, that page; straight in, back
  * and then home (through the Back accessibility service). Let go on an app to switch to it. Tap the handle: the
- * picker stays open, tap an app. Swipe from the right edge near the top or bottom for the picker.
- * In the middle, the outer rim keeps Android's predictive Back gesture.
+ * picker stays open, tap an app.
  */
 class Edge {
     static final int BACK_LIT = -2, HOME_LIT = -3;  // straight in: back once pulled in a little, then home
@@ -684,62 +682,34 @@ class Edge {
         }
     }
 
-    /**
-     * The handle: an invisible strip at the edge, a window of its own; everywhere else, touches go to the app below.
-     * The two ends take horizontal swipes all the way to the physical edge.
-     */
+    /** A fixed, invisible strip along the right edge. Everywhere else, touches go to the app below. */
     class Handle extends View {
-        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(24), handleHeight(),
+        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(24), WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        boolean atRim, tapped;
-        int systemEdgeStart;
-        List<Rect> pickerSwipes = List.of();
         final VelocityTracker velocity = VelocityTracker.obtain();
         float x0, y0;
 
         Handle() {
             super(Edge.this.c);
-            lp.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
-            lp.setFitInsetsTypes(0);                      // right at the edge of the screen
+            lp.gravity = Gravity.RIGHT | Gravity.TOP;
+            lp.setFitInsetsTypes(0);
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             lp.setTitle("uchikado edge");
         }
 
-        int handleHeight() {
-            return Math.round(wm.getCurrentWindowMetrics().getBounds().height() * .80f);
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            // Immersive windows can reserve more than 200 dp of the edge. This window never takes
+            // focus, so the foreground app still controls the actual navigation bar.
+            WindowInsetsController bars = getWindowInsetsController();
+            bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsets.Type.navigationBars());
         }
 
-        @Override protected void onConfigurationChanged(Configuration config) {
-            super.onConfigurationChanged(config);
-            int height = handleHeight();
-            if (handle != this || lp.height == height) return;
-            lp.height = height;
-            wm.updateViewLayout(this, lp);
-            requestApplyInsets();
-        }
-
-        @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-            // The view's insets can be clipped to its current width. Measure the full Back area
-            // on the display and leave 12 dp beyond it for the picker along the entire handle.
-            int edge = wm.getCurrentWindowMetrics().getWindowInsets().getInsets(WindowInsets.Type.systemGestures()).right;
-            int width = Math.max(l.dp(24), edge + l.dp(12));
-            if (width != lp.width) {
-                lp.width = width;
-                wm.updateViewLayout(this, lp);
-            }
-            systemEdgeStart = lp.width - edge;
-            // Android allows 200 dp total. Give 80 dp to each end and keep 40 dp for the
-            // middle shortcut, where swiping from the very edge still belongs to Android.
-            int budget = Math.min(lp.height, l.dp(200)), end = budget * 2 / 5;
-            int middle = budget - 2 * end, top = (lp.height - middle) / 2;
-            pickerSwipes = edge == 0 ? List.of() : List.of(
-                    new Rect(0, 0, lp.width, end),
-                    new Rect(0, top, lp.width - l.dp(12), top + middle),
-                    new Rect(0, lp.height - end, lp.width, lp.height));
-            setSystemGestureExclusionRects(pickerSwipes);
-            return super.onApplyWindowInsets(insets);
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            setSystemGestureExclusionRects(List.of(new Rect(0, 0, right - left, bottom - top)));
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
@@ -751,19 +721,10 @@ class Edge {
                 case MotionEvent.ACTION_DOWN:
                     x0 = x;
                     y0 = y;
-                    atRim = e.getX() >= systemEdgeStart;
-                    for (Rect r : pickerSwipes) if (r.contains((int) e.getX(), (int) e.getY())) atRim = false;
-                    tapped = true;
                     break;
                 case MotionEvent.ACTION_MOVE:
                     if (sliding || !still) {
-                        if (!sliding) {
-                            tapped = false;
-                            // SystemUI takes horizontal rim swipes with ACTION_CANCEL. Don't flash
-                            // the picker or tick its haptics while it decides.
-                            if (atRim && Math.abs(x - x0) > Math.abs(y - y0)) break;
-                            open(x0, y0, true);
-                        }
+                        if (!sliding) open(x0, y0, true);
                         velocity.computeCurrentVelocity(1000);
                         if (picker != null) picker.slide(x, y, e.getEventTime(), -velocity.getXVelocity(), false);
                     }
@@ -776,8 +737,7 @@ class Edge {
                         picker.slide(x, y, e.getEventTime(), -velocity.getXVelocity(), true);
                         picker.release();
                     } else if (sliding) close(false);
-                    else if (up && still && tapped
-                            && e.getEventTime() - e.getDownTime() < ViewConfiguration.getLongPressTimeout())
+                    else if (up && still && e.getEventTime() - e.getDownTime() < ViewConfiguration.getLongPressTimeout())
                         open(x0, y0, false);   // a tap: the picker stays open
             }
             return true;
