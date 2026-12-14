@@ -160,7 +160,7 @@ IN=4619827259835644672 CO=4619827551948147201   # display ids: inside and cover 
 rm -rf "$OUT" && mkdir -p "$OUT"
 sh() { $adb shell "$@"; }
 tap() { sh input tap $1 $2; }
-hold() { sh input swipe $1 $2 $1 $2 700; }   # long press
+hold() { sh input motionevent DOWN $1 $2; sleep 1.2; sh input motionevent UP $1 $2; }
 typing() { for c in $(echo $1 | fold -w1); do sh input text $c; done; }
 shot() { $adb exec-out screencap -d $D > "$OUT/$1.raw"; }   # raw: 0.25 s; a PNG made on the emulator takes 2 s
 record() { sh screenrecord --display-id $D --size $1 --bit-rate 6000000 /sdcard/$2.mp4 < /dev/null & rec=$!; sleep 0.5; }
@@ -169,6 +169,7 @@ until_shown() {   # wait (at most 10 s) for an app's window, then for its animat
   n=0; until sh dumpsys window | grep -q "mCurrentFocus=.*$1" || [ $((n += 1)) -gt 40 ]; do sleep 0.2; done; sleep 0.6
 }
 focus() { sh dumpsys window | grep -m1 mCurrentFocus; }
+handle_frame() { sh dumpsys window windows | sed -n '/Window #.*uchikado edge}/,/Frames:/s/.* frame=\([^ ]*\).*/\1/p'; }
 until_logged() {  # wait (at most 10 s) for the launcher to log $1, then for the screen to settle
   n=0; until $adb logcat -d -s uchikado | grep -q "$1" || [ $((n += 1)) -gt 40 ]; do sleep 0.2; done; sleep ${2:-0.6}
 }
@@ -180,6 +181,7 @@ drag() {   # drag from x1 y1 to x2 y2, stay there for $5 small moves (~0.2 s eac
 }
 
 D=$IN; sleep 0.5; shot unfolded-home
+inner_handle=$(handle_frame)
 record 1104x920 unfolded
 drag 1214 408 110 408 1 drag                        # Maps, page 1 (right) -> page 2 (left)
 sh input swipe 1104 1500 1104 700 150; sleep 0.7    # swipe up: search
@@ -199,6 +201,7 @@ stop unfolded
 $adb emu fold > /dev/null; until_logged "page(s), folded" 1; sh input keyevent KEYCODE_WAKEUP
 n=0; while sh dumpsys window windows | grep -q "u0 Toast}" && [ $((n += 1)) -lt 20 ]; do sleep 0.2; done   # "Uninstalled"
 D=$CO; shot folded-home
+cover_handle=$(handle_frame)
 record 540x1046 folded
 swipes() { $adb logcat -d -s uchikado | grep -c "swipe " || true; }
 before=$(swipes)
@@ -217,46 +220,131 @@ sh input keyevent KEYCODE_HOME; sleep 0.7
 drag 324 494 20 494 12 folded-drag                  # hold Photos at the left edge: pages turn, a new one appears
 stop folded
 
-# the edge handle (right edge, 1017-1080 x 784-1309 here): use a few apps, then switch between them from the edge.
+# The handle covers x 970-1080, y 209-1883. The top and bottom 210 px take swipes from the rim.
+# In the center, x 1034 opens the picker and the outermost 32 px keep Android's Back gesture.
 # Slid in at y 1046, the picker keeps a row free there, 931-1161. Above it, at the edge, a column of recent apps not
-# on the home screen, 147 px each: the newest, Files, at 985,857. Below it, the first home page in tight 173 px cells
-# from 206,1161: Calendar at 466,1248. In the row: back once 105 px in (40 dp), home left of 481.
+# on the home screen. The newest, Files, is at 985,857. Both groups use 147 px cells. Below the row, Calendar
+# is at 544,1235, even as its preview floats. In the row, Back past 42 px (16 dp), Home left of 481.
 # (Files hides other apps' overlays, as Settings does: no handle over it.)
 for c in com.google.android.calendar/com.android.calendar.AllInOneActivity \
          com.google.android.documentsui/com.android.documentsui.LauncherActivity \
          com.google.android.deskclock/com.android.deskclock.DeskClock; do sh am start -W -n $c > /dev/null; done
+until_shown deskclock                               # let Files finish hiding its window and restore overlays
+# Start on the last pixel of the display, inside the area Android normally takes for Back.
+pull_at_height() {
+  sh input motionevent DOWN 1079 "$1"
+  for x in 1040 940 880 790 680; do sh input motionevent MOVE "$x" "$1"; done
+  sleep 0.4
+  shot "$2"
+  sh dumpsys window windows | grep -m1 'Window #.*uchikado picker' || true
+  sh input motionevent MOVE 1079 "$1"; sh input motionevent UP 1079 "$1"; sleep 0.5
+}
+upper_pull=$(pull_at_height 314 edge-top-rim)
+lower_pull=$(pull_at_height 1778 edge-bottom-rim)
 record 540x1046 edge
-sh input motionevent DOWN 1070 1046                 # slide in from the handle, down into the home page, finger down:
-for p in "1040 1056" "990 1080" "930 1120" "850 1150" "760 1190" "620 1220" "500 1240" "470 1248" "466 1248"; do
+# Exercise both kinds of system preview, across apps and between two screens inside Clock.
+scrub_back() {
+  sh input motionevent DOWN 1070 1046
+  for x in 1030 960 910 880; do sh input motionevent MOVE $x 1046; done
+  sleep 0.4; shot "$1-near"
+  for x in 780 680 580 480 380; do sh input motionevent MOVE $x 1046; done
+  sleep 0.4; shot "$1-far"
+  if [ "$1" = edge ]; then
+    preview=$(sh dumpsys window | grep -E 'Animation: .*BackNavigationController|Window #.*uchikado picker' || true)
+  fi
+  for x in 580 730 880 970 1065; do sh input motionevent MOVE $x 1046; done
+  sh input motionevent UP 1065 1046; sleep 0.7
+}
+scrub_back edge; cancelled=$(focus)
+tap 1026 185; sleep 0.45; tap 690 462; until_shown deskclock.settings.SettingsActivity
+scrub_back edge-settings; inside=$(focus); shot edge-settings-restored
+sh input swipe 1070 1046 450 1056 200; until_shown deskclock.DeskClock; returned=$(focus)
+sh input motionevent DOWN 1070 1046
+for p in "1060 995" "1060 890" "1060 857"; do sh input motionevent MOVE $p; done
+sleep 0.4; shot edge-recent                         # straight up the strip, even in the right margin
+for p in "1040 950" "1040 1100" "990 1210" "985 1235" "840 1240" "730 1300" "691 1382"; do
   sh input motionevent MOVE $p; done
-sleep 0.6; shot edge-picker; picker=$(sh dumpsys window windows | grep -m1 'uchikado picker')   # Calendar grows
-sh input motionevent UP 466 1248; until_shown calendar; picked=$(focus)   # let go: Calendar
-sh input motionevent DOWN 1070 1046                 # straight in, a very little: no app, not back yet
-for x in 1045 1030 1025; do sh input motionevent MOVE $x 1046; done; sleep 0.3
-sh input motionevent UP 1025 1046; sleep 0.8; nudged=$(focus)
-sh input motionevent DOWN 1070 1046                 # straight in, far enough: the back arrow
-for x in 1040 980 900 820 740 736; do sh input motionevent MOVE $x 1046; done; sleep 0.3; shot edge-pull
-sh input motionevent UP 736 1046; until_shown deskclock; pulled=$(focus)   # let go: back to Clock
+sleep 0.4; shot edge-lower                          # Settings floats over the faded grid
+for p in "540 1382" "397 1235" "544 1235"; do sh input motionevent MOVE $p; done
+sleep 0.4; shot edge-picker; picker=$(sh dumpsys window windows | grep -m1 'uchikado picker' || true)
+sh input motionevent UP 544 1235; until_shown calendar; picked=$(focus)
+sh input motionevent DOWN 1034 1046                 # just under Android's threshold
+for x in 1009 999 994; do sh input motionevent MOVE $x 1046; done; sleep 0.3
+shot edge-peek
+sh input motionevent UP 994 1046; sleep 0.8; nudged=$(focus)
+# Switch live window blur off and on while the picker is open over another app.
+sh settings put global disable_window_blurs 1
+sleep 0.5; tap 1060 1046; sleep 0.6; shot edge-tint
+sh settings delete global disable_window_blurs > /dev/null; sleep 0.6; shot edge-enabled
+sh settings put global disable_window_blurs 1; sleep 0.6; shot edge-disabled
+sh 'input tap 180 520; input tap 1060 1046'; sleep 0.6; shot edge-reopen; reopened=$(focus)
+tap 180 520; sleep 0.5
+sh settings delete global disable_window_blurs > /dev/null; sleep 0.5
+sh input motionevent DOWN 986 948                   # start higher and drift down within the Back row
+for p in "956 948" "896 948" "816 960" "736 990" "656 1020" "652 1046"; do sh input motionevent MOVE $p; done
+sleep 0.3; shot edge-pull
+sh input motionevent UP 652 1046; until_shown deskclock; pulled=$(focus)   # let go: back to Clock
 tap 1060 1046; sleep 0.6; shot edge-tap; tapped=$(focus)   # a tap: the picker stays open
 tap 985 857; until_shown documentsui; switched=$(focus)    # tap Files, the newest recent app
 clock() { sh am start -W -n com.google.android.deskclock/com.android.deskclock.DeskClock > /dev/null; sleep 0.6; }
 clock                                               # Clock again (no handle over Files)
 tap 1060 1046; sleep 0.6                            # the picker again,
+sh input motionevent DOWN 1076 1500                 # scrub Android's Back gesture, then cancel it
+for x in 1040 980 900 760 580 460; do sh input motionevent MOVE $x 1500; done
+sleep 0.4; shot edge-dismiss
+for x in 540 660 800 960 1060; do sh input motionevent MOVE $x 1500; done
+sh input motionevent UP 1060 1500; sleep 0.6
+restored=$(focus); shot edge-restored
 sh input swipe 1076 1500 560 1510 200; sleep 0.8    # and back: that closes the picker, not Clock
 closed=$(focus)
-sh input motionevent DOWN 1076 1500                 # sideways from the edge below the handle: back, with its preview
-for x in 1040 980 900 820 760; do sh input motionevent MOVE $x 1505; done; sleep 0.3; shot edge-back
-sh input motionevent UP 760 1505; sleep 1.2; went_back=$(focus)   # Clock is gone
+# Compare the picker's ticks with SystemUI on the same screen. Read Android's vibration history
+# after each move, allowing the emulated motor to finish. 23 = gesture activated, 24 = deactivated.
+last_tick() {
+  sh dumpsys vibrator_manager | sed -n '/Recent vibrations:/,/Aggregated vibration history:/p' |
+    grep "usage: TOUCH | $1 " | tail -1
+}
+reverse_pull() {
+  before=$(last_tick "$2")
+  sh input motionevent DOWN "$1" 1046
+  for dx in 40 42 42; do sh input motionevent MOVE $(($1 - dx)) 1046; sleep 0.15; done
+  at16=$(last_tick "$2")                            # exactly 16 dp, still unarmed
+  for dx in 43 44; do sh input motionevent MOVE $(($1 - dx)) 1046; sleep 0.18; done
+  armed=$(last_tick "$2")
+  for dx in 170 87; do sh input motionevent MOVE $(($1 - dx)) 1046; sleep 0.18; done
+  still_armed=$(last_tick "$2")                      # one pixel short of a 32 dp reversal
+  sh input motionevent MOVE $(($1 - 86)) 1046; sleep 0.25      # reverse 32 dp, still far from the edge
+  disarmed=$(last_tick "$2")
+  sh input motionevent UP $(($1 - 86)) 1046; sleep 0.6
+  [ "$at16" = "$before" ] && [ "$armed" != "$before" ] && [ "$still_armed" = "$armed" ] &&
+    echo "$armed" | grep -q 'constant=23)' && echo "$disarmed" | grep -q 'constant=24)' &&
+    focus | grep -q deskclock
+}
+edge_ticks=no; native_ticks=no
+reverse_pull 1034 app.uchikado && edge_ticks=yes
+reverse_pull 1070 com.android.systemui && native_ticks=yes
+sh input swipe 1070 1046 530 1046 300; sleep 1.2; committed=$(focus)
 clock
-sh input motionevent DOWN 1070 1046                 # straight in, further: the house
-for x in 1040 980 900 800 700 600 500 420 416; do sh input motionevent MOVE $x 1046; done; sleep 0.3; shot edge-home
+sh input motionevent DOWN 1076 1940                 # sideways from the edge below the handle: back, with its preview
+for x in 1040 980 900 820 760; do sh input motionevent MOVE $x 1945; done; sleep 0.3; shot edge-back
+sh input motionevent UP 760 1945; sleep 1.2; went_back=$(focus)   # Clock is gone
+clock
+sh input motionevent DOWN 1034 1046                 # straight in, further: the house
+for x in 1004 980 900 800 700 600 500 420 416; do sh input motionevent MOVE $x 1046; done; sleep 0.3; shot edge-home
 sh input motionevent UP 416 1046; until_shown uchikado.Launcher; homed=$(focus)   # let go: home
 stop edge
 sh input keyevent KEYCODE_HOME; sleep 0.7           # back home: the launcher follows the hinge while it is in front
+# With window blur unavailable, only the launcher's own views can blur.
+sh settings put global disable_window_blurs 1
+sleep 0.5; shot edge-home-sharp
+tap 1060 1046; sleep 0.6; shot edge-home-blur
+tap 180 520; sleep 0.5; shot edge-home-clear
+sh settings delete global disable_window_blurs > /dev/null
 $adb emu unfold > /dev/null; sleep 1; $adb emu sensor set hinge-angle0 90 > /dev/null; until_logged "fold: half open"
 D=$IN; shot half-open-home
 
 # --- checks
+"$J/bin/java" -Djava.awt.headless=true tools/Png.java "$OUT"/*.raw   # the screenshots as half-size PNGs, all at once
+edge_check() { "$J/bin/java" -Djava.awt.headless=true tools/EdgeCheck.java "$OUT" "$1"; }
 log=$($adb logcat -d -s uchikado | grep -E 'fold:|screen |swipe |notifications:|edge:' | sed 's/.*uchikado: //')
 checks="" failed=0
 check() {
@@ -266,24 +354,38 @@ check() {
 crash=$($adb logcat -d -b crash | head -40)
 check "No crash" '[ -z "$crash" ]'
 [ -z "$crash" ] || echo "$crash"
+services=$(sh cmd package query-services --components -a android.accessibilityservice.AccessibilityService -p app.uchikado)
+check "Only Back is registered and it has no accessibility capabilities" '[ "$services" = app.uchikado/.Back ] && sh dumpsys accessibility | grep -q "label=Uchikado back,.*capabilities=0,"'
 check "Open: two pages side by side" 'echo "$log" | grep -q "2 page(s), open"'
 check "Folded: one page on the cover screen" 'echo "$log" | grep -q "1 page(s), folded"'
+check "Handle covers the upper and lower swipe areas on both screens" '[ "$inner_handle" = "[2098,184][2208,1656]" ] && [ "$cover_handle" = "[970,209][1080,1883]" ]'
+check "Pulling left from the rightmost pixel opens the picker near the top and bottom" '[ -n "$upper_pull" ] && [ -n "$lower_pull" ] && edge_check rim'
 check "Half open detected" 'echo "$log" | grep -q "fold: half open"'
 check "Short swipes up and down do nothing" '[ "$short" = 0 ]'
 check "Swipe down opened the notifications" 'echo "$shade" | grep -q NotificationShade'
 check "Add to home put Contacts on the home screen" '$adb shell run-as app.uchikado cat shared_prefs/Launcher.xml | grep -q contacts'
 check "Uninstall removed Demo App" '! $adb shell pm list packages | grep -q com.example.demo'
 check "Go opened Settings" '$adb logcat -d | grep -q "START u0.*cmp=com.android.settings/.Settings"'
-check "Edge handle: sliding in from it opens the picker with Android's recent apps, not back" '[ -n "$picker" ] && echo "$log" | grep -qE "edge: [1-9]"'
+check "The outer edge previews the previous activity with swipe progress and cancels on reversal" 'echo "$preview" | grep -q BackNavigationController && ! echo "$preview" | grep -q "uchikado picker" && echo "$cancelled" | grep -q deskclock && edge_check native'
+check "Inside Clock, Settings follows the swipe, reverses and returns to Clock on release" 'echo "$inside" | grep -q deskclock.settings.SettingsActivity && echo "$returned" | grep -q deskclock.DeskClock && edge_check activity'
+check "Releasing a swipe from the outer edge leaves Clock" 'echo "$committed" | grep -q Window && ! echo "$committed" | grep -qE "deskclock|uchikado picker"'
+check "Sliding up from the rim opens recent apps" '[ -n "$picker" ] && echo "$log" | grep -qE "edge: [1-9]"'
+check "Hovered icons lift out of their cells and return when the selection changes" 'edge_check hover'
 check "Edge handle: letting go on a home screen app switches to it" 'echo "$picked" | grep -qE "calendar|gms"'
 check "Edge handle: a very short pull straight in does nothing" 'echo "$nudged" | grep -qE "calendar|gms"'
+check "Pulling blurs both sides of Calendar" 'edge_check pull'
+check "Without system blur, Home icons blur and return to focus on dismissal" 'edge_check home'
+check "The open picker responds when system blur turns on and off" 'edge_check change'
+check "A quick reopen preserves the tint over Calendar" 'echo "$reopened" | grep -q "uchikado picker" && edge_check reopen'
+check "Back and Home stay at the right edge at the original swipe height" 'edge_check anchor'
+check "Predictive Back fades the picker and reversing restores it" 'echo "$restored" | grep -q "uchikado picker" && edge_check reverse'
+check "Edge and Android both tick after 16 dp and cancel on a 32 dp reversal" '[ "$edge_ticks" = yes ] && [ "$native_ticks" = yes ]'
 check "Edge handle: a pull straight in is back" 'echo "$log" | grep -qx "edge: back" && echo "$pulled" | grep -q deskclock'
 check "Edge handle: a long pull straight in is home" 'echo "$log" | grep -qx "edge: home" && echo "$homed" | grep -q uchikado.Launcher'
 check "Edge handle: a tap keeps the picker open; tapping a recent app switches to it" 'echo "$tapped" | grep -q "uchikado picker" && echo "$switched" | grep -q documentsui'
 check "Edge handle: back still works on the rest of the edge" '! echo "$went_back" | grep -qE "deskclock|uchikado picker"'
 check "Edge handle: back closes the picker, not the app" 'echo "$closed" | grep -q deskclock'
 check "All three videos recorded" '[ -s "$OUT/unfolded.mp4" ] && [ -s "$OUT/folded.mp4" ] && [ -s "$OUT/edge.mp4" ]'
-"$J/bin/java" -Djava.awt.headless=true tools/Png.java "$OUT"/*.raw   # the screenshots as half-size PNGs, all at once
 
 # --- the page
 fig() { echo "<figure><img src=$1.png alt=\"$3\"><figcaption><b>$2</b> $3</figcaption></figure>"; }
@@ -323,10 +425,14 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Drag and fold</h2>
 <div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
 <h2>Edge handle</h2>
-<p>An invisible strip at the right edge, over every app. Slide in from it and keep the thumb down: above the thumb, Android's recent apps that are not on the home screen; below it, the first home page. The app under the thumb grows; let go to switch to it. Straight in is a free row: pull a little and let go to go back, or on past the apps to go home. Back still works everywhere else on the edge.</p>
+<p>Swipe from the very edge for Android’s live preview. Start a little farther in for the picker’s Back and Home controls. Slide up or down across either half to switch apps.</p>
 <div class="row four">
-<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle:</b> slide in to Calendar, a very short pull (nothing), a pull (back to Clock), tap and pick Files, the picker again over Clock, back closes it, back from the edge, a long pull (home).</figcaption></figure>
-$(fig edge-picker "Slide in, keep the thumb down:" "recent apps above, the first home page below. Calendar grows: let go to switch.")$(fig edge-pull "Straight in:" "the back arrow. Let go: back.")$(fig edge-home "Further in:" "a house. Let go: home.")$(fig edge-tap "Tap it:" "it stays open; tap an app.")$(fig edge-back "Below the handle:" "back, as anywhere else at the edge.")</div>
+<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle</b> Scrub Android’s Back animation, switch apps and see how the picker responds to system blur.</figcaption></figure>
+$(fig edge-near "Outer edge" "Android starts revealing the previous activity.")$(fig edge-far "Keep pulling" "Clock moves with the swipe. Reverse to cancel.")
+$(fig edge-settings-near "Inside Clock" "Begin swiping back from Settings.")$(fig edge-settings-far "Pull farther" "The clock shows through on the left.")$(fig edge-settings-restored "Reverse" "Settings returns to full size.")
+$(fig edge-top-rim "Upper edge" "Pull left from the bezel to see Home apps below.")$(fig edge-bottom-rim "Lower edge" "Pull left from the bezel to see recent apps above.")
+$(fig edge-enabled "System blur" "The whole backdrop blurs.")$(fig edge-tint "System blur off" "The picker dims other apps.")$(fig edge-home-blur "At Home" "Launcher icons can still blur when system blur is off.")
+$(fig edge-tap "Tap" "The grid stays open and still.")$(fig edge-recent "Slide up" "Files lifts clear of the thumb.")$(fig edge-lower "Slide down" "Settings floats over the faded icons.")$(fig edge-picker "Return to Calendar" "Release on its original spot.")$(fig edge-peek "Short pull" "The picker starts to appear.")$(fig edge-pull "Pull inward" "The arrow stays at the starting height. Release for Back.")$(fig edge-home "Pull farther" "Release for Home.")$(fig edge-dismiss "Swipe Back after a tap" "Reverse to restore the picker.")$(fig edge-back "Outside the handle" "Android’s own back preview.")</div>
 <pre>$log</pre>
 $([ -z "$crash" ] || echo "<h2>Crash</h2><pre>$crash</pre>")
 </main></body></html>

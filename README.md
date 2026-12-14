@@ -11,9 +11,17 @@ A minimal Android home screen for phones and foldables, built from the command l
 - **Home**: pages of apps, two side by side when unfolded. Hold an empty spot for its settings.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
-- **Edge handle**, at the right edge over every app: slide in and keep your thumb down: recent apps above it, your first home page below. Let go on one to switch to it. Straight in is back; keep going for home. Tap the handle to keep it open; hold it to move it.
+- **Edge handle**. Swipe left from the right edge near the top or bottom, about 15% of the screen height from either end. Keep your thumb down and slide up for recent apps or down for the first home page. Release on an icon to switch apps. Tap the handle to keep the picker open.
+- **Predictive Back** works from the right edge in the middle. In supported apps you can preview the previous screen, ease back to cancel, or release to go back.
+- **Picker Back and Home**. Pull straight left from either end of the handle. Release when the arrow appears for Back or pull farther until it becomes a house for Home. You can also start just inside Android’s Back gesture area anywhere along the handle. With three-button navigation the picker uses the whole handle. On Android 14 and later, swiping Back on a tap-open picker also lets you peek behind it.
 
-The handle keeps Android's back gesture off its own short strip of the edge; back works everywhere else. It needs *Display over other apps*, the *Uchikado back* accessibility service, which only presses back and home (Android allows that only from an accessibility service), and two permissions only adb can grant, to read Android's recent apps. `install.sh` turns them all on. Apps that hide overlays, like Settings and Files, show no handle.
+The handle runs from 10% to 90% of screen height. With gesture navigation, Android allows 200 dp of the edge to be reserved for app gestures. The first and last 80 dp of the handle open the picker from the bezel. The remaining 40 dp keep the shortcut in the center, starting 12 dp inward.
+
+Android needs the original swipe to animate another app. The picker’s own Back and Home actions run on release through the *Uchikado back* accessibility service. Uchikado uses that service only for those two actions. It has no screenshot or window-content access. The handle also needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Apps that hide overlays, like Settings and Files, show no handle.
+
+### Edge blur
+
+When Android supports live window blur, the picker blurs the entire backdrop as you pull. Otherwise, it blurs Uchikado’s own Home icons and dims the wallpaper and other apps. Blur needs no accessibility service. Uchikado never captures the screen.
 
 ## Install on your phone
 
