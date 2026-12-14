@@ -9,6 +9,7 @@ A minimal Android home screen for phones and foldables, built from the command l
 | ![](screenshots/unfolded-search-typing.jpg) | ![](screenshots/hold-in-search.jpg) |
 
 - **Home**: pages of apps, two side by side when unfolded. Hold an empty spot for its settings.
+- **Widgets**. Hold an empty spot and choose *Add widget*. Widgets use their default size. Hold a widget and choose *Remove from home* to remove it.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
 - **Edge handle**. Swipe left from the right edge near the top or bottom, about 15% of the screen height from either end. Keep your thumb down and slide up for recent apps or down for the first home page. Release on an icon to switch apps. Tap the handle to keep the picker open.
@@ -18,6 +19,8 @@ A minimal Android home screen for phones and foldables, built from the command l
 The handle runs from 10% to 90% of screen height. With gesture navigation, Android allows 200 dp of the edge to be reserved for app gestures. The first and last 80 dp of the handle open the picker from the bezel. The remaining 40 dp keep the shortcut in the center, starting 12 dp inward.
 
 Android needs the original swipe to animate another app. The picker’s own Back and Home actions run on release through the *Uchikado back* accessibility service. Uchikado uses that service only for those two actions. It has no screenshot or window-content access. The handle also needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Apps that hide overlays, like Settings and Files, show no handle.
+
+Uchikado requests visibility of all installed packages so it can load widgets from apps without a launcher icon, including the system Battery widget.
 
 ### Edge blur
 

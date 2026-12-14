@@ -215,7 +215,7 @@ sh input swipe 540 1600 540 800 150; sleep 0.7      # search
 sh input swipe 540 1000 540 450 300; sleep 0.8      # scroll the apps down
 sh input swipe 540 450 540 1000 300; sleep 0.8      # and up
 typing set; sleep 0.5; shot folded-search
-tap 995 1881; until_shown settings.Settings         # the keyboard's Go key opens the first result
+tap 995 1910; until_shown settings.Settings         # tap Go just below the edge handle
 sh input keyevent KEYCODE_HOME; sleep 0.7
 drag 324 494 20 494 12 folded-drag                  # hold Photos at the left edge: pages turn, a new one appears
 stop folded
@@ -342,6 +342,12 @@ sh settings delete global disable_window_blurs > /dev/null
 $adb emu unfold > /dev/null; sleep 1; $adb emu sensor set hinge-angle0 90 > /dev/null; until_logged "fold: half open"
 D=$IN; shot half-open-home
 
+hold 1230 650; sleep 0.4
+tap 1300 780; until_shown AppWidgetPickActivity      # Add widget
+tap 630 320; until_shown AnalogAppWidgetConfigActivity
+tap 380 940; until_shown uchikado.Launcher; shot widget   # first clock face
+tap 1435 750; until_shown deskclock.DeskClock; widget=$(focus)
+
 # --- checks
 "$J/bin/java" -Djava.awt.headless=true tools/Png.java "$OUT"/*.raw   # the screenshots as half-size PNGs, all at once
 edge_check() { "$J/bin/java" -Djava.awt.headless=true tools/EdgeCheck.java "$OUT" "$1"; }
@@ -366,6 +372,7 @@ check "Swipe down opened the notifications" 'echo "$shade" | grep -q Notificatio
 check "Add to home put Contacts on the home screen" '$adb shell run-as app.uchikado cat shared_prefs/Launcher.xml | grep -q contacts'
 check "Uninstall removed Demo App" '! $adb shell pm list packages | grep -q com.example.demo'
 check "Go opened Settings" '$adb logcat -d | grep -q "START u0.*cmp=com.android.settings/.Settings"'
+check "Added an analog clock widget and tapped it to open Clock" 'echo "$widget" | grep -q deskclock.DeskClock'
 check "The outer edge previews the previous activity with swipe progress and cancels on reversal" 'echo "$preview" | grep -q BackNavigationController && ! echo "$preview" | grep -q "uchikado picker" && echo "$cancelled" | grep -q deskclock && edge_check native'
 check "Inside Clock, Settings follows the swipe, reverses and returns to Clock on release" 'echo "$inside" | grep -q deskclock.settings.SettingsActivity && echo "$returned" | grep -q deskclock.DeskClock && edge_check activity'
 check "Releasing a swipe from the outer edge leaves Clock" 'echo "$committed" | grep -q Window && ! echo "$committed" | grep -qE "deskclock|uchikado picker"'
@@ -422,8 +429,8 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <div class="row">$(fig unfolded-search "Swipe up:" "the keyboard opens on all apps.")$(fig unfolded-search-typing "Type:" "results narrow as you type.")$(fig folded-search "Folded:" "the same on the cover screen.")$(fig folded-notifications "Swipe down:" "the notifications.")</div>
 <h2>Hold an app</h2>
 <div class="row">$(fig hold-in-search "In search:" "app actions and add to home.")$(fig hold-on-home "On home:" "app actions and remove from home.")$(fig hold-uninstall "Installed app:" "uninstall too.")$(fig uninstall-dialog "Uninstall:" "Android's own dialog.")</div>
-<h2>Drag and fold</h2>
-<div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
+<h2>Home layout</h2>
+<div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")$(fig widget "Widgets" "Hold an empty spot to add one. Hold a widget to remove it.")</div>
 <h2>Edge handle</h2>
 <p>Swipe from the very edge for Android’s live preview. Start a little farther in for the picker’s Back and Home controls. Slide up or down across either half to switch apps.</p>
 <div class="row four">
