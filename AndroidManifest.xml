@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- load app icons and widget layouts, even from packages with no launcher icon or exported widget receiver -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Android asks the user before binding a widget chosen in our picker -->
+    <uses-permission android:name="android.permission.BIND_APPWIDGET" />
 
     <!-- No res/ folder: the theme, icon and label come from the framework or are inline. -->
     <application android:label="Uchikado" android:icon="@android:drawable/sym_def_app_icon">

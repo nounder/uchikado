@@ -38,6 +38,7 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Log;
+import android.util.Size;
 import android.util.SizeF;
 import android.util.TypedValue;
 import android.view.*;
@@ -59,7 +60,7 @@ import java.util.*;
 public class Launcher extends Activity {
     // One home page. Cells come out about square on a foldable's either screen, so icons are as far apart down as across.
     static final int COLS = 5, ROWS = 7, PER = COLS * ROWS;
-    static final int PICK_WIDGET = 1, CONFIGURE_WIDGET = 2;
+    static final int BIND_WIDGET = 1, CONFIGURE_WIDGET = 2;
 
     final Map<String, App> apps = new HashMap<>();  // "package/.Activity" -> app
     final List<App> sorted = new ArrayList<>();     // all apps by label
@@ -67,6 +68,7 @@ public class Launcher extends Activity {
     final List<String> slots = new ArrayList<>();   // home layout, index = page * PER + row * COLS + col
     final Map<String, AppWidgetHostView> widgets = new HashMap<>();   // "widget:id" in every cell it covers
     AppWidgetHost host;
+    WidgetPicker picker;
     LauncherApps la;
     SharedPreferences prefs;
     FrameLayout root;
@@ -235,6 +237,7 @@ public class Launcher extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (picker != null) picker.dialog.dismiss();
         la.unregisterCallback(appsChanged);
         edge.remove();
         super.onDestroy();
@@ -243,6 +246,7 @@ public class Launcher extends Activity {
     @Override protected void onNewIntent(Intent intent) {   // home button while we are already open
         super.onNewIntent(intent);
         if (menu != null) menu.dismiss();
+        if (picker != null) picker.dialog.dismiss();
         edge.close(false);
         if (searching) search(false);
         else if (hasWindowFocus()) home.snapTo(0);
@@ -385,6 +389,12 @@ public class Launcher extends Activity {
             m.add("Add to home").setOnMenuItemClickListener(i -> { put(firstFree(Math.round(home.scroll) * PER), key); return true; });
         if (from >= 0)
             m.add("Remove from home").setOnMenuItemClickListener(i -> { put(from, ""); return true; });
+        if (AppWidgetManager.getInstance(this).getInstalledProvidersForPackage(pkg, a.info.getUser())
+                .stream().anyMatch(WidgetPicker::visible))
+            m.add("Widgets").setOnMenuItemClickListener(i -> {
+                pickWidget(from >= 0 ? from : Math.round(home.scroll) * PER, pkg);
+                return true;
+            });
         if ((a.info.getApplicationInfo().flags & ApplicationInfo.FLAG_SYSTEM) == 0)
             m.add("Uninstall").setOnMenuItemClickListener(i -> {
                 startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)));
@@ -401,7 +411,7 @@ public class Launcher extends Activity {
 
     void homeMenu(int slot) {
         menu = new PopupMenu(this, anchor);
-        if (slot >= 0) menu.getMenu().add("Add widget").setOnMenuItemClickListener(i -> { pickWidget(slot); return true; });
+        if (slot >= 0) menu.getMenu().add("Add widget").setOnMenuItemClickListener(i -> { pickWidget(slot, null); return true; });
         menu.getMenu().add("App names").setCheckable(true).setChecked(names).setOnMenuItemClickListener(i -> {
             names = !names;
             prefs.edit().putBoolean("names", names).apply();
@@ -414,25 +424,40 @@ public class Launcher extends Activity {
         menu.show();
     }
 
-    /** Android picks and binds the widget. Keep its ID and the chosen cell across the picker and optional setup. */
-    void pickWidget(int slot) {
+    void pickWidget(int slot, String pkg) {
+        search(false);
+        picker = new WidgetPicker(this, slot, pkg);
+        picker.dialog.setOnDismissListener(d -> picker = null);
+        picker.dialog.show();
+    }
+
+    /** Allocate only after selection. Keep the ID and cell across Android's permission and setup screens. */
+    void bindWidget(AppWidgetProviderInfo info, int slot) {
         int id = host.allocateAppWidgetId();
+        prefs.edit().putInt("pendingWidget", id).putInt("widgetSlot", slot).apply();
         try {
-            startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_PICK)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id), PICK_WIDGET);
-            prefs.edit().putInt("pendingWidget", id).putInt("widgetSlot", slot).apply();
+            if (AppWidgetManager.getInstance(this).bindAppWidgetIdIfAllowed(id, info.provider)) {
+                widgetResult(BIND_WIDGET, RESULT_OK);
+            } else {
+                startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider), BIND_WIDGET);
+            }
         } catch (ActivityNotFoundException | SecurityException e) {
-            host.deleteAppWidgetId(id);
-            Toast.makeText(this, "No widget picker available", Toast.LENGTH_SHORT).show();
+            widgetResult(BIND_WIDGET, RESULT_CANCELED);
+            Toast.makeText(this, "Couldn't add widget", Toast.LENGTH_SHORT).show();
         }
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
-        if (request != PICK_WIDGET && request != CONFIGURE_WIDGET) return;
+        if (request == BIND_WIDGET || request == CONFIGURE_WIDGET) widgetResult(request, result);
+    }
+
+    void widgetResult(int request, int result) {
         int id = prefs.getInt("pendingWidget", 0);
         if (id == 0) return;
         AppWidgetProviderInfo info = AppWidgetManager.getInstance(this).getAppWidgetInfo(id);
-        if (result == RESULT_OK && info != null && request == PICK_WIDGET && info.configure != null) {
+        if (result == RESULT_OK && info != null && request == BIND_WIDGET && info.configure != null) {
             try {
                 host.startAppWidgetConfigureActivityForResult(this, id, 0, CONFIGURE_WIDGET, null);
                 return;
@@ -592,6 +617,7 @@ public class Launcher extends Activity {
             cw = pw / COLS;
             ch = (h - dp(40)) / (float) ROWS;              // room for the dots
             scroll = (int) scroll / panes * panes;
+            if (picker != null) picker.notifyDataSetChanged();
         }
 
         // Only widgets are child views. Their first and last slots are the corners of their rectangle.
@@ -615,22 +641,52 @@ public class Launcher extends Activity {
             return Math.max(1, Math.min(cells, limit));
         }
 
-        void placeWidget(int id, AppWidgetProviderInfo info, int slot) {
-            int w = span(info.targetCellWidth, info.minWidth, cw, COLS);
-            int h = span(info.targetCellHeight, info.minHeight, ch, ROWS);
-            int col = Math.min(slot % COLS, COLS - w), row = Math.min(slot % PER / COLS, ROWS - h);
-            int start = slot / PER * PER + row * COLS + col;
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-                if (occupied(start + y * COLS + x)) {
-                    Toast.makeText(Launcher.this, "Not enough space here", Toast.LENGTH_SHORT).show();
-                    host.deleteAppWidgetId(id);
-                    return;
+        Size widgetSize(AppWidgetProviderInfo info) {
+            return new Size(span(info.targetCellWidth, info.minWidth, cw, COLS),
+                    span(info.targetCellHeight, info.minHeight, ch, ROWS));
+        }
+
+        boolean widgetFits(int start, Size size) {
+            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++)
+                if (occupied(start + y * COLS + x)) return false;
+            return true;
+        }
+
+        // Prefer the nearest free rectangle on the pressed page, then try the other home pages.
+        int widgetStart(int slot, Size size) {
+            int maxX = COLS - size.getWidth(), maxY = ROWS - size.getHeight();
+            int col = Math.min(slot % COLS, maxX), row = Math.min(slot % PER / COLS, maxY);
+            int count = pages();
+            for (int i = 0; i < count; i++) {
+                int first = (slot / PER + i) % count * PER;
+                int best = -1, distance = Integer.MAX_VALUE;
+                for (int y = 0; y <= maxY; y++) for (int x = 0; x <= maxX; x++) {
+                    int d = Math.abs(x - col) + Math.abs(y - row);
+                    int start = first + y * COLS + x;
+                    if (d >= distance || !widgetFits(start, size)) continue;
+                    if (d == 0) return start;
+                    best = start;
+                    distance = d;
                 }
+                if (best >= 0) return best;
             }
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+            return -1;
+        }
+
+        void placeWidget(int id, AppWidgetProviderInfo info, int slot) {
+            Size size = widgetSize(info);
+            int start = widgetStart(slot, size);
+            if (start < 0) {
+                Toast.makeText(Launcher.this, "No room on home screen", Toast.LENGTH_SHORT).show();
+                host.deleteAppWidgetId(id);
+                return;
+            }
+            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++)
                 setSlot(start + y * COLS + x, "widget:" + id);
             saveSlots();
             showWidget(id, info);
+            int page = start / PER / panes * panes;
+            if (page != scroll) snapTo(page);
         }
 
         int pages() {   // while dragging there is one more, empty page to drop onto

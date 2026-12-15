@@ -9,7 +9,8 @@ A minimal Android home screen for phones and foldables, built from the command l
 | ![](screenshots/unfolded-search-typing.jpg) | ![](screenshots/hold-in-search.jpg) |
 
 - **Home**: pages of apps, two side by side when unfolded. Hold an empty spot for its settings.
-- **Widgets**. Hold an empty spot and choose *Add widget*. Widgets use their default size. Hold a widget and choose *Remove from home* to remove it.
+- **Widgets**. Hold an empty spot and choose *Add widget*, or hold an app and choose *Widgets*. Search by app or widget name. Sizes are in grid cells. Hold a widget and choose *Remove from home* to remove it.
+- **Placement**. Widgets go as close as possible to where you pressed. If there’s no room on that page, Uchikado tries the other home pages. Widgets that don’t fit on any page are dimmed.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
 - **Edge handle**. Swipe in anywhere along the right edge. The invisible handle is fixed, 24 dp wide and as tall as the screen. Android still reserves touches on its system bars.

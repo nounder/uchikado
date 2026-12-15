@@ -347,9 +347,22 @@ $adb emu unfold > /dev/null; sleep 1; $adb emu sensor set hinge-angle0 90 > /dev
 D=$IN; shot half-open-home
 
 hold 1230 650; sleep 0.4
-tap 1300 780; until_shown AppWidgetPickActivity      # Add widget
-tap 630 320; until_shown AnalogAppWidgetConfigActivity
+tap 1300 780; sleep 0.7                             # Add widget
+tap 660 340; sleep 0.6; typing clock; sleep 0.4
+sh input keyevent KEYCODE_BACK; sleep 0.7; shot widget-picker
+tap 690 635; until_shown AllowBindAppWidgetActivity  # Analog
+tap 1705 1190; until_shown AnalogAppWidgetConfigActivity  # Create
 tap 380 940; until_shown uchikado.Launcher; shot widget   # first clock face
+chrome_widgets() {
+  hold 2040 650; sleep 0.4; tap 1810 780; sleep 0.6  # two columns left beside the clock
+  tap 645 630; sleep 0.6                            # expand Chrome
+}
+chrome_widgets
+tap 690 945; until_shown AllowBindAppWidgetActivity  # Chrome search (3×1) needs a different row
+tap 1705 1190; until_shown uchikado.Launcher; shot widget-fit
+chrome_widgets
+tap 690 790; until_shown AllowBindAppWidgetActivity; fits=$(focus)   # Dino (2×2) fits beside the clock
+sh input keyevent KEYCODE_BACK; sleep 0.6           # cancel
 tap 1435 750; until_shown deskclock.DeskClock; widget=$(focus)
 
 # --- checks
@@ -377,7 +390,11 @@ check "Swipe down opened the notifications" 'echo "$shade" | grep -q Notificatio
 check "Add to home put Contacts on the home screen" '$adb shell run-as app.uchikado cat shared_prefs/Launcher.xml | grep -q contacts'
 check "Uninstall removed Demo App" '! $adb shell pm list packages | grep -q com.example.demo'
 check "Go opened Settings" '$adb logcat -d | grep -q "START u0.*cmp=com.android.settings/.Settings"'
-check "Added an analog clock widget and tapped it to open Clock" 'echo "$widget" | grep -q deskclock.DeskClock'
+check "Searched for Clock, added an analog widget and tapped it to open Clock" 'echo "$widget" | grep -q deskclock.DeskClock'
+prefs=$($adb shell run-as app.uchikado cat shared_prefs/Launcher.xml)
+search=$(echo "$prefs" | awk -F'&#10;' '/name="slots"/ {if ($23 ~ /^widget:/ && $23 == $24 && $23 == $25 && $23 != $11) print $23}')
+check "With only two columns beside the clock, Chrome search lands in the nearest three cells below it" '[ -n "$search" ]'
+check "Cancelling leaves no pending widget" 'echo "$fits" | grep -q AllowBindAppWidgetActivity && ! echo "$prefs" | grep -q pendingWidget'
 check "Swiping from the left edge previews the previous activity with swipe progress and cancels on reversal" 'echo "$preview" | grep -q BackNavigationController && ! echo "$preview" | grep -q "uchikado picker" && echo "$cancelled" | grep -q deskclock && edge_check native'
 check "Inside Clock, Settings follows the swipe, reverses and returns to Clock on release" 'echo "$inside" | grep -q deskclock.settings.SettingsActivity && echo "$returned" | grep -q deskclock.DeskClock && edge_check activity'
 check "Releasing a swipe from the left edge leaves Clock" 'echo "$committed" | grep -q Window && ! echo "$committed" | grep -qE "deskclock|uchikado picker"'
@@ -435,7 +452,9 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Hold an app</h2>
 <div class="row">$(fig hold-in-search "In search:" "app actions and add to home.")$(fig hold-on-home "On home:" "app actions and remove from home.")$(fig hold-uninstall "Installed app:" "uninstall too.")$(fig uninstall-dialog "Uninstall:" "Android's own dialog.")</div>
 <h2>Home layout</h2>
-<div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")$(fig widget "Widgets" "Hold an empty spot to add one. Hold a widget to remove it.")</div>
+<div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
+<h2>Widgets</h2>
+<div class="row">$(fig widget-picker "Search" "Find an app or widget and check its size.")$(fig widget "Add" "Hold an empty spot to add a widget. Hold the widget to remove it.")$(fig widget-fit "Available space" "Chrome search is too wide beside the clock, so it goes below it.")</div>
 <h2>Edge handle</h2>
 <p>Swipe in anywhere along the right edge for the picker’s Back and Home controls. Slide up or down to switch apps. Swipe from the left for Android’s live preview.</p>
 <div class="row four">
