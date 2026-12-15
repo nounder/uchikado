@@ -13,7 +13,7 @@ A minimal Android home screen for phones and foldables, built from the command l
 - **Placement**. Widgets go as close as possible to where you pressed. If there’s no room on that page, Uchikado tries the other home pages. Widgets that don’t fit on any page are dimmed.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
-- **Edge handle**. Swipe in anywhere along the right edge. The invisible handle is fixed, 24 dp wide and as tall as the screen. Android still reserves touches on its system bars.
+- **Edge handle**. Swipe in anywhere along the right edge. The invisible handle is fixed, 8 dp wide and as tall as the screen. Android still reserves touches on its system bars.
 - **Switch apps**. Slide up from the handle for recent apps or down for the first home page. Release on an icon to switch apps. Tap the handle to keep the picker open.
 - **Picker Back and Home**. Pull straight left from anywhere on the handle. Release when the arrow appears for Back or pull farther until it becomes a house for Home.
 - **Predictive Back** works from the left edge. In supported apps you can preview the previous screen, ease back to cancel, or release to go back. On Android 14 and later, swiping Back on a tap-open picker also lets you peek behind it.

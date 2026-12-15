@@ -220,7 +220,7 @@ sh input keyevent KEYCODE_HOME; sleep 0.7
 drag 324 494 20 494 12 folded-drag                  # hold Photos at the left edge: pages turn, a new one appears
 stop folded
 
-# The handle covers x 1017-1080 for the full height. Android handles Back on the left.
+# The handle covers the last 8 dp (x 1059-1079) for the full height. Android handles Back on the left.
 # Slid in at y 1046, the picker keeps a row free there, 931-1161. Above it, at the edge, a column of recent apps not
 # on the home screen. The newest, Files, is at 985,857. Both groups use 147 px cells. Below the row, Calendar
 # is at 544,1235, even as its preview floats. In the row, Back past 42 px (16 dp), Home left of 481.
@@ -258,7 +258,7 @@ scrub_back() {
   sh input motionevent UP 15 1046; sleep 0.7
 }
 scrub_back edge; cancelled=$(focus)
-tap 1000 185; sleep 0.45; tap 690 462; until_shown deskclock.settings.SettingsActivity
+tap 1034 185; sleep 0.45; tap 690 462; until_shown deskclock.settings.SettingsActivity  # menu inside the old 24 dp strip
 scrub_back edge-settings; inside=$(focus); shot edge-settings-restored
 sh input swipe 10 1046 630 1056 200; until_shown deskclock.DeskClock; returned=$(focus)
 sh input motionevent DOWN 1070 1046
@@ -270,10 +270,10 @@ sleep 0.4; shot edge-lower                          # Settings floats over the f
 for p in "540 1382" "397 1235" "544 1235"; do sh input motionevent MOVE $p; done
 sleep 0.4; shot edge-picker; picker=$(sh dumpsys window windows | grep -m1 'uchikado picker' || true)
 sh input motionevent UP 544 1235; until_shown calendar; picked=$(focus)
-sh input motionevent DOWN 1034 1046                 # just under Android's threshold
-for x in 1009 999 994; do sh input motionevent MOVE $x 1046; done; sleep 0.3
+sh input motionevent DOWN 1070 1046                 # just under Android's threshold
+for x in 1045 1035 1030; do sh input motionevent MOVE $x 1046; done; sleep 0.3
 shot edge-peek
-sh input motionevent UP 994 1046; sleep 0.8; nudged=$(focus)
+sh input motionevent UP 1030 1046; sleep 0.8; nudged=$(focus)
 # Switch live window blur off and on while the picker is open over another app.
 sh settings put global disable_window_blurs 1
 sleep 0.5; tap 1060 1046; sleep 0.6; shot edge-tint
@@ -332,7 +332,7 @@ for x in 1040 980 900 820 760; do sh input motionevent MOVE $x 1945; done; sleep
 bottom_picker=$(sh dumpsys window windows | grep -m1 'Window #.*uchikado picker' || true)
 sh input motionevent UP 760 1945; sleep 1.2; went_back=$(focus)
 clock
-sh input motionevent DOWN 1034 1046                 # straight in, further: the house
+sh input motionevent DOWN 1070 1046                 # straight in, further: the house
 for x in 1004 980 900 800 700 600 500 420 416; do sh input motionevent MOVE $x 1046; done; sleep 0.3; shot edge-home
 sh input motionevent UP 416 1046; until_shown uchikado.Launcher; homed=$(focus)   # let go: home
 stop edge
@@ -381,7 +381,7 @@ services=$(sh cmd package query-services --components -a android.accessibilityse
 check "Only Back is registered and it has no accessibility capabilities" '[ "$services" = app.uchikado/.Back ] && sh dumpsys accessibility | grep -q "label=Uchikado back,.*capabilities=0,"'
 check "Open: two pages side by side" 'echo "$log" | grep -q "2 page(s), open"'
 check "Folded: one page on the cover screen" 'echo "$log" | grep -q "1 page(s), folded"'
-check "Handle spans the right edge on both screens" '[ "$inner_handle" = "[2145,0][2208,1840]" ] && [ "$cover_handle" = "[1017,0][1080,2092]" ]'
+check "Handle spans the outer 8 dp on both screens" '[ "$inner_handle" = "[2187,0][2208,1840]" ] && [ "$cover_handle" = "[1059,0][1080,2092]" ]'
 check "Swipes from the rightmost pixel open the picker near the top and bottom" '[ -n "$upper_pull" ] && [ -n "$lower_pull" ] && edge_check rim'
 check "A long hold followed by a pull opens the picker and leaves the handle fixed" '[ -n "$middle_pull" ] && [ "$after_hold" = "$cover_handle" ]'
 check "Half open detected" 'echo "$log" | grep -q "fold: half open"'

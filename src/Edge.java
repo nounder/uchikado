@@ -684,7 +684,7 @@ class Edge {
 
     /** A fixed, invisible strip along the right edge. Everywhere else, touches go to the app below. */
     class Handle extends View {
-        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(24), WindowManager.LayoutParams.MATCH_PARENT,
+        final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(l.dp(8), WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
