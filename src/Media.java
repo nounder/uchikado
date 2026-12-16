@@ -27,7 +27,9 @@ public class Media extends NotificationListenerService {
     record Playing(MediaController controller, String title, String artist, Bitmap art, boolean playing,
             boolean next) {
         /** The bits of EdgeModel.planLayout's mediaButtons. */
-        int buttons() { return 1 << EdgeModel.PLAY_PAUSE | (next ? 1 << EdgeModel.NEXT : 0); }
+        int buttons() {
+            return 1 << EdgeModel.PLAY_PAUSE | (next ? 1 << EdgeModel.NEXT : 0) | 1 << EdgeModel.OUTPUT;
+        }
 
         /** EdgeModel.PLAY_PAUSE or NEXT. */
         void press(int button) {

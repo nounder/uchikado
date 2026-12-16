@@ -279,7 +279,8 @@ public final class DemoDevice extends Instrumentation {
         sh("appops set app.uchikado GET_USAGE_STATS allow\n"           // Android's recent apps: all three
                 + "pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS\n"
                 + "pm grant app.uchikado android.permission.DUMP\n"
-                + "cmd notification allow_listener app.uchikado/app.uchikado.Media");   // what plays
+                + "cmd notification allow_listener app.uchikado/app.uchikado.Media\n"   // what plays
+                + "appops set app.uchikado MEDIA_ROUTING_CONTROL allow");                 // and where
         enableBack();                                                  // Back, Home and edge taps
         sh("cmd package set-home-activity app.uchikado/.Launcher\nlogcat -c");
         sh("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
@@ -655,7 +656,7 @@ public final class DemoDevice extends Instrumentation {
     List<String> beforeDrop, afterDrop;
     int shortSwipes;
     boolean edgeTicks, nativeTicks, serviceToggles, survivesDestruction, survivesProcessKill;
-    String mediaPicker = "", mediaPaused = "", mediaOpened = "";
+    String mediaPicker = "", mediaPaused = "", mediaOpened = "", outputsOpen = "", outputsClosed = "";
     final StringBuffer pressed = new StringBuffer();   // what the song's session was asked to do, in order
     String pngErrors = "";
 
@@ -1097,8 +1098,8 @@ public final class DemoDevice extends Instrumentation {
             song.setSessionActivity(PendingIntent.getActivity(getContext(), 0, player, PendingIntent.FLAG_IMMUTABLE));
             song.setActive(true);
             clock();
-            down(2190, 900);                               // in from the edge, up and left of the card
-            movePath(2150, 900, 2050, 885, 1900, 800, 1650, 712);
+            down(2190, 900);                               // in from the edge, left of the cards
+            movePath(2150, 900, 2050, 885, 1900, 800, 1560, 712);
             pause(400);
             shot("edge-media");
             mediaPicker = pickerWindow();
@@ -1109,7 +1110,7 @@ public final class DemoDevice extends Instrumentation {
             until(3000, () -> pressed.indexOf("pause") >= 0);
             pause(400);
             down(2190, 900);                               // again, now paused
-            movePath(2150, 900, 2050, 885, 1900, 800, 1650, 712);
+            movePath(2150, 900, 2050, 885, 1900, 800, 1560, 712);
             pause(400);
             shot("edge-media-paused");
             mediaPaused = pickerWindow();
@@ -1119,12 +1120,23 @@ public final class DemoDevice extends Instrumentation {
             until(3000, () -> pressed.indexOf("next") >= 0);
             pause(400);
             down(2190, 900);                               // again, to the cover: the player
-            movePath(2150, 900, 2050, 885, 1900, 800, 1650, 712, 1893, 580);
+            movePath(2150, 900, 2050, 885, 1900, 800, 1560, 712, 1893, 580);
             pause(400);
             shot("edge-media-open");
             up(1893, 580);
             untilShown("documentsui");
             mediaOpened = focus();
+            down(2190, 900);                               // over the player: its output, on the card beside
+            movePath(2150, 900, 2050, 885, 1900, 800, 1673, 712);
+            pause(400);
+            shot("edge-output");
+            up(1673, 712);
+            untilLogged("edge: outputs for app.uchikado.demo", 600);
+            shot("edge-outputs");
+            outputsOpen = focus();
+            tap(300, 1500);                                // beside the panel: closed
+            pause(600);
+            outputsClosed = focus();
         } finally {
             song.release();
         }
@@ -1324,6 +1336,10 @@ public final class DemoDevice extends Instrumentation {
                         && logLines.stream().anyMatch(l -> l.endsWith("media paused in app.uchikado.demo with its cover"))
                         && logLines.contains("edge: media next in app.uchikado.demo")
                         && logLines.contains("edge: media open in app.uchikado.demo") && has(mediaOpened, "documentsui"));
+        check("Edge swipe: the output card opens Uchikado's output panel over the player, and a tap beside closes it",
+                () -> logLines.stream().anyMatch(l -> l.startsWith("edge: outputs for app.uchikado.demo: ")
+                        && l.contains(" (on)")) && has(outputsOpen, "uchikado outputs")
+                        && has(outputsClosed, "documentsui"));
         check("Edge swipe: Back works near the bottom of the screen", () ->
                 !bottomPicker.isEmpty() && !found(wentBack, "deskclock|uchikado picker"));
         check("After unfolding, Clock appears and opens at its new position", () ->
@@ -1423,7 +1439,9 @@ public final class DemoDevice extends Instrumentation {
                 + fig("edge-media", "Media", "What plays, on its cover beside the recent apps.")
                 + fig("edge-media-press", "Pause", "The button lifts clear of the thumb.")
                 + fig("edge-media-paused", "Paused", "Released on pause. Next skips to the next song.")
-                + fig("edge-media-open", "The player", "Release on the cover to open the app.") + "</div>\n"
+                + fig("edge-media-open", "The player", "Release on the cover to open the app.")
+                + fig("edge-output", "Output", "The card beside it: where the phone plays its media.")
+                + fig("edge-outputs", "Outputs", "Where the phone plays its media. Tap one to switch.") + "</div>\n"
                 + "<pre>" + html(log) + "</pre>\n"
                 + (crash.isEmpty() ? "" : "<h2>Crash</h2><pre>" + html(crash) + "</pre>") + "\n"
                 + "</main></body></html>\n";

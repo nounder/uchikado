@@ -79,6 +79,8 @@ allow "recent apps in the picker (adb only)" pm grant app.uchikado android.permi
 # The picker's media controls: Android lists what plays only for a notification listener. Uchikado's gets none
 allow "media controls in the picker: Settings > Apps > Special access > Notification access > Uchikado media" \
   cmd notification allow_listener app.uchikado/app.uchikado.Media
+# Switching where media plays, as the notifications do: only adb can allow it
+allow "audio outputs in the picker (adb only)" appops set app.uchikado MEDIA_ROUTING_CONTROL allow
 # Add the "Uchikado back" accessibility service for Back, Home and short taps under the handle.
 on=$(services)
 case "$on" in

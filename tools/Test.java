@@ -1097,10 +1097,33 @@ public final class Test {
             check(!media(1080, 1200, apps(), 0).hasMedia() && mediaSlots(media(1080, 1200, apps(), 0)).isEmpty(),
                     "none");
             // With a full first page too, every app and button is hit at its centre.
-            PickerPlan full = media(1080, 1400, allApps(), both);
-            eq(3, mediaSlots(full).size());
+            PickerPlan full = media(1080, 1400, allApps(), both | 1 << EdgeModel.OUTPUT);
+            eq(4, mediaSlots(full).size());
             for (int i = 0; i < full.slots().size() - 1; i++)
                 eq(i, EdgeModel.hitSlot(full.slots(), full.cx(), full.slots().get(i).x(), full.slots().get(i).y()));
+        });
+
+        suite("edge: layout, the output card", () -> {
+            int all = 1 << EdgeModel.PLAY_PAUSE | 1 << EdgeModel.NEXT | 1 << EdgeModel.OUTPUT;
+            PickerPlan p = media(1080, 1200, apps(7, 13), all);
+            // A cell of its own, left of the media card's buttons and level with them. The media card stays.
+            eq(List.of(new PickerSlot(EdgeModel.PLAY_PAUSE, EdgeModel.MEDIA, 972 - 2 * 168, 984, 168),
+                    new PickerSlot(EdgeModel.NEXT, EdgeModel.MEDIA, 972 - 168, 984, 168),
+                    new PickerSlot(EdgeModel.OUTPUT, EdgeModel.MEDIA, 972 - 3 * 168, 984, 168),
+                    new PickerSlot(EdgeModel.OPEN, EdgeModel.MEDIA, 972 - 1.5f * 168, 984 - 84, 336)), mediaSlots(p));
+            near(972 - 2.5f * 168, p.mediaLeft());
+            near(1200 - 132 - 2 * 168, p.mediaTop());
+            List<PickerSlot> s = p.slots();
+            int play = s.size() - 4, output = s.size() - 2;
+            eq(output, EdgeModel.hitSlot(s, p.cx(), 972 - 3 * 168, 984));
+            eq(output, EdgeModel.hitSlot(s, p.cx(), 972 - 3.5f * 168, 984 - 84));   // its top left corner
+            eq(play, EdgeModel.hitSlot(s, p.cx(), 972 - 2.5f * 168, 984));          // the border with play: play's
+            eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 3 * 168, 984 - 85));          // nothing above it
+            eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 3.5f * 168 - 1, 984));
+            near(2292 - 3.5f * 168 - 600, media(2400, 1200, apps(), all).glowTo());   // the tint reaches past it
+            // Without room left of the media card: the media card alone.
+            eq(List.of(EdgeModel.PLAY_PAUSE, EdgeModel.NEXT, EdgeModel.OPEN),
+                    mediaSlots(media(400, 1200, apps(), all)).stream().map(PickerSlot::sourceIndex).toList());
         });
 
         suite("edge: layout, media card near the top and on narrow screens", () -> {

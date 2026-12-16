@@ -9,6 +9,9 @@
          next two (granted by adb: install.sh) -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <uses-permission android:name="android.permission.DUMP" />
+    <!-- the picker's output panel: where the playing app's media goes, switched as the notifications do (granted by
+         adb: install.sh) -->
+    <uses-permission android:name="android.permission.MEDIA_ROUTING_CONTROL" />
     <!-- a swipe down on the home screen opens the notifications -->
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- load app icons and widget layouts, even from packages with no launcher icon or exported widget receiver -->
