@@ -6,8 +6,11 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.LauncherApps;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -21,6 +24,7 @@ import android.graphics.Rect;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
@@ -32,82 +36,212 @@ import android.view.*;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /** Home detects swipes directly. Over other apps a transparent input window detects the same gesture.
- * The picker itself exists only during a swipe and its dismissal. */
+ * The picker itself exists only during a swipe and its dismissal.
+ * One per process (Back.edge), on the application's context: the handle stays over other apps when Android destroys
+ * the stopped launcher activity, which attaches itself here while it exists. */
 class Edge {
     static final int BACK_LIT = -2, HOME_LIT = -3;  // straight in: back once pulled in a little, then home
     static final int DARK = 0x202124;
-    final Launcher l;
+    final Context app;
+    final LauncherApps la;
+    SharedPreferences prefs;     // the launcher's own: opened there, never here
+    Launcher home;               // null while Android has destroyed the activity
+    // What the picker shows, as of the launcher's last change. Each is replaced whole, never modified: the recent
+    // apps are matched against sorted on another thread.
+    volatile List<Launcher.App> sorted = List.of();
+    Map<String, Launcher.App> apps = Map.of();
+    List<String> slots = List.of();
+    int iconSize, slop;
     Context c;                   // window context for our overlay windows: they live on when the launcher is behind
     WindowManager wm;
+    int displayId = Display.INVALID_DISPLAY;   // the screen c and wm are for
     boolean onHome, enabled;
     final Swipe homeSwipe = new Swipe();
     Handle handle;   // input only, while another app is in front
     Picker picker, closing;      // the current picker and any unfinished dismissal
+    final ExecutorService reader = Launcher.worker("uchikado-recents");
+    Future<List<Launcher.App>> fetching;        // the recent apps being read, or read and not yet shown
+    List<Launcher.App> recents = List.of();     // as last read. Null: not allowed
+    // Without an activity nobody else hears of installed and removed apps.
+    final LauncherApps.Callback appsChanged = new Launcher.AppsChanged(this::reloadApps);
 
-    Edge(Launcher l) { this.l = l; }
+    Edge(Context app, SharedPreferences prefs) {
+        this.app = app;
+        this.prefs = prefs;
+        la = app.getSystemService(LauncherApps.class);
+    }
+
+    /** Built when Android starts the process for Back alone, before Launcher has opened. */
+    static Edge fromDisk(Context app) {
+        SharedPreferences prefs = app.getSharedPreferences("Launcher", Context.MODE_PRIVATE);
+        Edge e = new Edge(app, prefs);
+        e.iconSize = Math.round(56 * app.getResources().getDisplayMetrics().density);
+        e.slop = ViewConfiguration.get(app).getScaledTouchSlop();
+        e.slots = List.copyOf(HomeModel.migrateSlots(prefs.getString("slots", null),
+                prefs.getInt("cols", 4), prefs.getInt("rows", 5)));
+        e.reloadApps(null);
+        e.la.registerCallback(e.appsChanged);
+        return e;
+    }
+
+    void attach(Launcher l) {
+        if (home == l) return;
+        if (home != null) clearHomeEffects();
+        else la.unregisterCallback(appsChanged);   // no-op if it never was
+        homeSwipe.cancel();
+        home = l;
+        onHome = false;
+        sync(l);
+    }
+
+    /** The launcher's apps, layout and sizes changed. */
+    void sync(Launcher l) {
+        if (home != l) return;
+        prefs = l.prefs;
+        apps = Map.copyOf(l.apps);
+        sorted = List.copyOf(l.sorted);
+        slots = List.copyOf(l.slots);
+        iconSize = l.iconSize;
+        slop = l.slop;
+    }
+
+    /** The activity is being destroyed. Over other apps the handle and the picker carry on without it. */
+    void detach(Launcher l) {
+        if (home != l) return;
+        homeSwipe.cancel();
+        clearHomeEffects();
+        home = null;
+        onHome = false;
+        la.registerCallback(appsChanged);
+        update();
+    }
+
+    void reloadApps(String changedPackage) {
+        Map<String, Launcher.App> all = new HashMap<>(apps);
+        List<Launcher.App> byLabel = new ArrayList<>();
+        Launcher.loadCatalog(la, all, byLabel, changedPackage);
+        apps = Map.copyOf(all);
+        sorted = List.copyOf(byLabel);
+    }
+
+    /** Undo the blur a picker put on the launcher's own views. */
+    void clearHomeEffects() {
+        if (home != null && home.root != null) home.root.setRenderEffect(null);
+        if (picker != null) picker.homeBlur = 0;
+        if (closing != null) closing.homeBlur = 0;
+    }
 
     // The overlay can move to another screen while the launcher's activity is stopped.
     int dp(float value) { return Math.round(value * c.getResources().getDisplayMetrics().density); }
 
-    boolean wanted() { return l.prefs.getBoolean("edge", true); }
+    boolean wanted() { return prefs.getBoolean("edge", true); }
+
+    /** The launcher's screen, or the default one without it. */
+    Display target() {
+        Display d = home != null ? home.getDisplay() : null;
+        return d != null ? d : app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+    }
 
     void update() {
-        enabled = wanted() && Back.on != null && Settings.canDrawOverlays(l);
+        enabled = wanted() && Back.on != null && Settings.canDrawOverlays(app);
         if (!enabled) {
             remove();
             return;
         }
+        Display target = target();
+        if (c != null && target != null && target.getDisplayId() != displayId) {
+            removeWindows();   // on the old screen, through its window manager
+            c = null;
+            wm = null;
+        }
         if (c == null) {
-            c = l.createWindowContext(l.getDisplay(), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+            if (target == null) {   // no screen at all
+                remove();
+                return;
+            }
+            c = app.createWindowContext(target, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
             wm = c.getSystemService(WindowManager.class);
+            displayId = target.getDisplayId();
         }
         if (onHome) {
             removeHandle();
         } else if (handle == null) {
             homeSwipe.cancel();
-            handle = new Handle();
-            wm.addView(handle, handle.lp);
+            Handle h = new Handle();
+            try {
+                wm.addView(h, h.lp);
+                handle = h;
+            } catch (RuntimeException e) {
+                remove();
+                return;
+            }
         }
         updateHomeEdge();
     }
 
     void updateHomeEdge() {
-        int w = l.root.getWidth();
-        l.root.setSystemGestureExclusionRects(enabled && onHome
-                ? List.of(new Rect(w - dp(Handle.WIDTH), 0, w, l.root.getHeight())) : List.of());
+        if (home == null || home.root == null) return;
+        int w = home.root.getWidth();
+        home.root.setSystemGestureExclusionRects(enabled && onHome
+                ? List.of(new Rect(w - dp(Handle.WIDTH), 0, w, home.root.getHeight())) : List.of());
     }
 
     void removeHandle() {
         if (handle == null) return;
-        handle.swipe.cancel();
-        wm.removeView(handle);
+        Handle h = handle;
         handle = null;
+        h.swipe.cancel();
+        try { h.wm.removeView(h); } catch (RuntimeException ignored) { }
     }
 
-    void remove() {
-        enabled = false;
+    void cancelSwipes() {
+        homeSwipe.cancel();
+        if (handle != null) handle.swipe.cancel();
+        close(false);
+    }
+
+    void removeWindows() {
         homeSwipe.cancel();
         removeHandle();
         close(false);
         if (closing != null) closing.fade.end();
+    }
+
+    /** Only when turned off or not allowed: never because the activity went away. */
+    void remove() {
+        enabled = false;
+        removeWindows();
         updateHomeEdge();
+    }
+
+    void start(Intent i) {
+        if (home != null) home.startActivity(i);
+        else app.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     void toggle() {
         boolean on = !enabled;
-        l.prefs.edit().putBoolean("edge", on).apply();
-        if (on && !Settings.canDrawOverlays(l)) settings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
-        else if (on && Back.on == null) l.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        prefs.edit().putBoolean("edge", on).apply();
+        if (on && !Settings.canDrawOverlays(app)) settings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+        else if (on && Back.on == null) start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         update();
     }
 
     void settings(String action) {   // this app's page of a permission screen, or the whole list
-        Intent i = new Intent(action, Uri.parse("package:" + l.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try { l.startActivity(i); } catch (ActivityNotFoundException e) { l.startActivity(i.setData(null)); }
+        Intent i = new Intent(action, Uri.parse("package:" + app.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { start(i); } catch (ActivityNotFoundException e) { start(i.setData(null)); }
     }
 
     /** Back in the app on screen, through our accessibility service. Off: Settings → Accessibility, to turn it on. */
@@ -118,89 +252,136 @@ class Edge {
             return;
         }
         Log.i("uchikado", "edge: back needs the accessibility service");
-        l.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     /** Home, as the home button does it: through our accessibility service, else by opening the home screen (us). */
     void goHome() {
         Log.i("uchikado", "edge: home");
         if (Back.on != null) Back.on.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
-        else l.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        else start(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    /** What `adb shell dumpsys activity recents` prints, a few ms. Null if it cannot be run. */
+    static String dumpRecents() {
+        Process p = null;
+        try {
+            p = new ProcessBuilder("dumpsys", "-t", "2", "activity", "recents").redirectErrorStream(true).start();
+            p.getOutputStream().close();
+            try (InputStream in = p.getInputStream()) {
+                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        } catch (IOException e) {
+            return null;
+        } finally {
+            if (p != null) p.destroy();
+        }
     }
 
     /**
      * The apps in Android's recent apps, newest first, as its recents screen has them: one swiped away there is gone
      * here too. Without the one on screen and without home. Android keeps that list to itself and the recents screen,
-     * except in its dump (what `adb shell dumpsys activity recents` prints), which an app may read with the DUMP and
-     * PACKAGE_USAGE_STATS permissions; only adb can grant those (install.sh does). Null without them.
+     * except in its dump, which an app may read with the DUMP and PACKAGE_USAGE_STATS permissions; only adb can grant
+     * those (install.sh does). Null without them. Off the main thread: catalog is never modified.
      */
-    List<Launcher.App> recent() {
-        String dump;
-        try {
-            Process p = new ProcessBuilder("dumpsys", "activity", "recents").redirectErrorStream(true).start();
-            dump = new String(p.getInputStream().readAllBytes());   // a few ms
-        } catch (IOException e) {
-            dump = "";
+    static List<Launcher.App> recent(List<Launcher.App> catalog) {
+        List<EdgeModel.RecentComponent> tasks = EdgeModel.parseRecentsDump(dumpRecents());
+        if (tasks == null) return null;
+        // Apps with an icon to open: the very activity of the task if it has one, else the package's first.
+        Map<String, Launcher.App> byComponent = new HashMap<>(), byPackage = new HashMap<>();
+        for (Launcher.App a : catalog) {
+            ComponentName name = a.info.getComponentName();
+            byComponent.put(name.getPackageName() + "/" + name.getClassName(), a);
+            byPackage.putIfAbsent(name.getPackageName(), a);
         }
-        if (!dump.contains("RECENT TASKS")) return null;   // "Permission Denial: can't dump ActivityManager ..."
-        Map<String, Launcher.App> byPackage = new HashMap<>();
-        for (Launcher.App a : l.sorted) byPackage.putIfAbsent(a.info.getComponentName().getPackageName(), a);
-        // "  * Recent #0: Task{b79a369 #12 type=standard A=10170:com.google.android.deskclock}", newest first. Then,
-        // among its lines, "intent={... flg=0x10000000 ...}" and "mActivityComponent=com.google.android.deskclock/..."
         LinkedHashSet<Launcher.App> out = new LinkedHashSet<>();
-        boolean task = false, front = false, hidden = false;
-        for (String line : dump.split("\n")) {
-            line = line.trim();
-            if (line.startsWith("* Recent #")) {
-                task = line.contains(" type=standard ");   // not home, not the recents screen
-                front = line.startsWith("* Recent #0:");    // the newest: an app here is the one on screen
-                hidden = false;
-            } else if (task && line.startsWith("intent={")) {   // hidden from the recents screen, as there
-                int f = line.indexOf(" flg=0x");
-                hidden = f >= 0 && (Long.parseLong(line.substring(f + 7).split("[ }]")[0], 16)
-                        & Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0;
-            } else if (task && line.startsWith("mActivityComponent=")) {
-                task = false;
-                Launcher.App a = byPackage.get(line.substring(19).split("/")[0]);   // apps with an icon to open
-                if (!front && !hidden && a != null) out.add(a);
-            }
+        for (EdgeModel.RecentComponent task : tasks) {
+            Launcher.App a = byComponent.get(task.packageName() + "/" + task.className());
+            if (a == null) a = byPackage.get(task.packageName());
+            if (a != null) out.add(a);
         }
         return new ArrayList<>(out);
+    }
+
+    /** Start reading the recent apps as the finger lands, so they are there when it has moved. */
+    void prefetch() {
+        if (!enabled || (fetching != null && !fetching.isDone())) return;
+        List<Launcher.App> catalog = sorted;
+        fetching = reader.submit(() -> recent(catalog));
+    }
+
+    void logRecents() {
+        Log.i("uchikado", "edge: " + (recents == null ? "no recent apps: no DUMP permission" : recents.size() + " recent app(s)"));
     }
 
     /** Open only when the finger has moved beyond touch slop. */
     void open(float x, float y) {
         if (picker != null || !enabled) return;
         if (closing != null) closing.fade.end();
-        List<Launcher.App> recent = recent();
-        Log.i("uchikado", "edge: " + (recent == null ? "no recent apps: no DUMP permission" : recent.size() + " recent app(s)"));
-        picker = new Picker(recent, x, y);
-        wm.addView(picker, picker.lp);
+        if (fetching == null) prefetch();
+        Future<List<Launcher.App>> reading = fetching;
+        boolean late = false;
+        try {
+            // Normally long done. A busy phone gets the last list now, and the new one as soon as it is read.
+            recents = reading.get(40, TimeUnit.MILLISECONDS);
+            fetching = null;
+        } catch (TimeoutException e) {
+            late = true;
+        } catch (InterruptedException | ExecutionException | CancellationException e) {
+            fetching = null;   // keep the last list
+        }
+        if (!late) logRecents();
+        Picker p = new Picker(recents, x, y);
+        try {
+            wm.addView(p, p.lp);
+            picker = p;
+        } catch (RuntimeException e) {
+            p.reveal(0);
+            return;
+        }
+        // The reader has one thread: this runs right after the read.
+        if (late) reader.execute(() -> app.getMainExecutor().execute(() -> arrived(reading)));
+    }
+
+    /** The recent apps came after the picker opened. */
+    void arrived(Future<List<Launcher.App>> reading) {
+        if (fetching != reading) return;   // a later swipe has shown them already
+        fetching = null;
+        try {
+            recents = reading.get();
+        } catch (InterruptedException | ExecutionException | CancellationException e) {
+            return;
+        }
+        logRecents();
+        if (picker != null) picker.arrived(recents);
     }
 
     void close(boolean animate) {
         if (picker == null) return;
         Picker p = picker;
         picker = null;
+        p.removeCallbacks(p.backTimer);
         if (animate) {
             p.lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            wm.updateViewLayout(p, p.lp);
+            p.wm.updateViewLayout(p, p.lp);
             closing = p;
             p.fadeOut(() -> {
                 closing = null;
-                wm.removeView(p);
+                p.wm.removeView(p);
             });
         } else {
             p.reveal(0);
-            wm.removeView(p);
+            p.wm.removeView(p);
         }
     }
 
     /** A fixed grid. Only the app under the finger lifts out of its cell. */
     class Picker extends View {
         final WindowManager.LayoutParams lp;
-        final List<Launcher.App> recent;   // null without permission
+        final WindowManager wm = Edge.this.wm;   // its own screen's, even once the overlay has moved to another
+        List<Launcher.App> recent;         // null without permission
+        EdgeModel.PickerPlan plan;         // where the items rest: one item per slot
         final float rightInset, heightFraction;
         Rect bounds;
         Insets bars;
@@ -222,6 +403,12 @@ class Edge {
         float fingerX, fingerY, shown, dismiss;
         long frame = SystemClock.uptimeMillis(), changed = frame;
         ValueAnimator fade;
+        // A finger held still past Back's threshold sends no more events: arm it when its delay is over.
+        final Runnable backTimer = () -> {
+            if (!isOpen()) return;
+            if (gesture.checkTimer(SystemClock.uptimeMillis())) select(BACK_LIT);
+            else armBackTimer();
+        };
 
         class Item {
             final Launcher.App app;
@@ -233,7 +420,7 @@ class Edge {
 
             Item(Launcher.App app, float x, float y, float pitch) {
                 this.app = app;
-                icon = app.icon();
+                icon = app.ownIcon(iconSize);   // its alpha changes here: not the drawable the home screen draws
                 this.x = drawX = x;
                 this.y = drawY = y;
                 this.pitch = pitch;
@@ -324,10 +511,10 @@ class Edge {
 
         void layoutItems() {
             ignoreRelease = true;   // wait for fresh slide coordinates
+            removeCallbacks(backTimer);
             lit = -1;
-            items.clear();
             density = getResources().getDisplayMetrics().density;
-            ViewConfiguration config = ViewConfiguration.get(c);
+            ViewConfiguration config = ViewConfiguration.get(getContext());
             gesture = new BackGesture(density, config.getScaledEdgeSlop(),
                     config.getScaledTouchSlop(), config.getScaledMinimumFlingVelocity());
             row = dp(44);
@@ -337,46 +524,55 @@ class Edge {
             hoverOffset = dp(48);
             text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, getResources().getDisplayMetrics()));
             x0 = bounds.right - rightInset;
-            cy = anchorY();
-            top = bounds.top + bars.top + dp(8);
-            left = bounds.left + bars.left + dp(8);
-            float bottom = bounds.bottom - bars.bottom - dp(8);
-            cx = bounds.right - bars.right - cell / 2 - dp(8);
-            // below: the first home page. Only the rows and columns from its first app to its last, each way
-            int r0 = Launcher.ROWS, r1 = -1, c0 = Launcher.COLS, c1 = -1;
-            for (int s = 0; s < Launcher.PER; s++) if (l.appAt(s) != null) {
-                r0 = Math.min(r0, s / Launcher.COLS);
-                r1 = Math.max(r1, s / Launcher.COLS);
-                c0 = Math.min(c0, s % Launcher.COLS);
-                c1 = Math.max(c1, s % Launcher.COLS);
+            placeItems();
+        }
+
+        /** The recent apps, read late on a busy phone. The swipe goes on as it is. */
+        void arrived(List<Launcher.App> recent) {
+            this.recent = recent;
+            boolean lifted = lit >= 0;
+            if (lifted) lit = -1;   // its item is gone
+            placeItems();
+            if (!lifted) return;
+            lit = EdgeModel.hitSlot(plan.slots(), cx, fingerX, fingerY);
+            changed = SystemClock.uptimeMillis();
+            if (lit >= 0) items.get(lit).startMove(changed);
+        }
+
+        void placeItems() {
+            // below the row: the first home page, as the launcher last had it
+            Map<String, Launcher.App> apps = Edge.this.apps;
+            List<String> slots = Edge.this.slots;
+            boolean[] occupied = new boolean[HomeModel.PER];
+            String[] keys = new String[HomeModel.PER];
+            for (int s = 0; s < HomeModel.PER; s++) {
+                keys[s] = HomeModel.keyAt(slots, s);
+                occupied[s] = apps.containsKey(keys[s]);
             }
-            float pitch = cell;
-            if (r1 >= 0) pitch = Math.min(cell, Math.min((bottom - cy - row) / (r1 - r0 + 1),
-                    (cx - left) / (c1 - c0 + .5f)));
-            // One resting size above and below. Keep recents usable even when there is no room below.
-            boolean fits = pitch >= dp(30);
-            size = (fits ? pitch : cell) * .82f;
-            float iy = cy - row - cell / 2;
-            Set<String> first = new HashSet<>(l.slots.subList(0, Math.min(Launcher.PER, l.slots.size())));
-            if (recent != null) for (Launcher.App a : recent) {
-                if (iy - cell / 2 < top) break;
-                if (first.contains(a.key)) continue;
-                items.add(new Item(a, cx, iy, cell));
-                iy -= cell;
+            List<String> recentKeys = null;
+            if (recent != null) {
+                recentKeys = new ArrayList<>();
+                for (Launcher.App a : recent) recentKeys.add(a.key);
             }
-            if (fits) for (int s = 0; s < Launcher.PER; s++) {
-                Launcher.App a = l.appAt(s);
-                if (a != null) items.add(new Item(a, cx - (c1 - s % Launcher.COLS) * pitch,
-                        cy + row + (s / Launcher.COLS - r0 + .5f) * pitch, pitch));
-            }
+            plan = EdgeModel.planLayout(bounds.left, bounds.top, bounds.right, bounds.bottom,
+                    bars.left, bars.top, bars.right, bars.bottom, anchorY(), row, cell, dp(8), dp(30), dp(200),
+                    occupied, keys, recentKeys);
+            cx = plan.cx();
+            cy = plan.cy();
+            top = plan.top();
+            left = plan.left();
+            size = plan.size();
+            items.clear();
+            for (EdgeModel.PickerSlot slot : plan.slots())
+                items.add(new Item(slot.isRecent() ? recent.get(slot.sourceIndex()) : apps.get(keys[slot.sourceIndex()]),
+                        slot.x(), slot.y(), slot.pitch()));
             // Keep the tint strongest behind the picker icons.
-            float gridLeft = fits && r1 >= 0 ? cx - (c1 - c0 + .5f) * pitch : cx;
-            float to = Math.max(bounds.left, Math.min(gridLeft, cx - cell) - dp(200));
+            float to = plan.glowTo();
             int[] colors = new int[12];
             float[] stops = new float[12];
             for (int i = 0; i < 12; i++) {
                 float t = i / 11f;
-                float a = falloff(t);
+                float a = EdgeModel.falloff(t);
                 stops[i] = t;
                 colors[i] = Math.round(a * 255) << 24 | Math.round(6 + 10 * t) << 16 | Math.round(8 + 14 * t) << 8
                         | Math.round(16 + 30 * t);
@@ -391,11 +587,6 @@ class Edge {
             reveal(shown);
         }
 
-        float falloff(float t) {
-            float f = Math.max(0, (t - .3f) / .7f);
-            return 1 - f * f * (3 - 2 * f);
-        }
-
         boolean isOpen() { return picker == this; }
 
         @Override protected void onAttachedToWindow() {
@@ -404,18 +595,16 @@ class Edge {
         }
 
         @Override protected void onDetachedFromWindow() {
+            removeCallbacks(backTimer);
             wm.removeCrossWindowBlurEnabledListener(blurChanged);
             super.onDetachedFromWindow();
         }
 
-        int appAt(float x, float y) {
-            // Include the margin at the right so going straight up the edge also selects recents.
-            x = Math.min(cx, x);
-            for (int i = 0; i < items.size(); i++) {
-                Item t = items.get(i);
-                if (Math.abs(x - t.x) <= t.pitch / 2 && Math.abs(y - t.y) <= t.pitch / 2) return i;
-            }
-            return -1;
+        int appAt(float x, float y) { return EdgeModel.hitSlot(plan.slots(), cx, x, y); }
+
+        void armBackTimer() {
+            long wait = gesture.remainingActivationDelay(SystemClock.uptimeMillis());
+            if (wait >= 0) postDelayed(backTimer, wait);
         }
 
         void slide(float x, float y, long time, float velocity, boolean up) {
@@ -426,6 +615,7 @@ class Edge {
             fingerX = x;
             fingerY = y;
             float dy = Math.abs(y - cy);
+            removeCallbacks(backTimer);
             if (dy >= row) {
                 gesture.reset();
                 select(appAt(x, y));
@@ -433,8 +623,10 @@ class Edge {
                 // Don't count the extra travel into Home as a reversal when returning to Back.
                 float distance = Math.max(0, x0 - Math.max(x, cx - homeAt));
                 if (!up || moved) gesture.move(distance, dy, time, velocity);
+                boolean far = cx - x >= homeAt;
                 boolean back = up ? gesture.commit(velocity) : gesture.state == BackGesture.State.ACTIVE;
-                select(cx - x >= homeAt ? HOME_LIT : back ? BACK_LIT : -1);
+                select(far ? HOME_LIT : back ? BACK_LIT : -1);
+                if (!up && !far) armBackTimer();
             }
             // A shallow pull only peeks. Travelling into either bank of apps fully reveals it.
             float pull = Math.max((x0 - x) / dp(160), dy / row);
@@ -449,7 +641,9 @@ class Edge {
             changed = SystemClock.uptimeMillis();
             if (previous >= 0) items.get(previous).startMove(changed);
             if (i >= 0) items.get(i).startMove(changed);
-            View source = onHome ? l.root : handle;
+            invalidate();
+            View source = onHome && home != null ? home.root : handle;
+            if (source == null) return;   // neither on screen: nothing to tick through
             if (i >= 0) source.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             else if (i == BACK_LIT || i == HOME_LIT) {
                 source.performHapticFeedback(Build.VERSION.SDK_INT >= 34 ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
@@ -457,7 +651,6 @@ class Edge {
             } else if (previous == BACK_LIT && Build.VERSION.SDK_INT >= 34) {
                 source.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE);
             }
-            invalidate();
         }
 
         /** The finger let go: switch to the lit app, go back or home, or close. */
@@ -475,7 +668,7 @@ class Edge {
                 getLocationOnScreen(at);
                 int x = (int) t.drawX - at[0], y = (int) t.drawY - at[1];
                 int s = (int) (t.diameter() / 2);
-                l.launch(t.app, this, new Rect(x - s, y - s, x + s, y + s));   // grows from the icon
+                Launcher.launch(la, t.app, this, new Rect(x - s, y - s, x + s, y + s));   // grows from the icon
                 close(true);
             }
         }
@@ -516,10 +709,12 @@ class Edge {
                 wm.updateViewLayout(this, lp);
             }
             // Without cross-window blur we can still blur our own launcher, behind the separate picker window.
-            int home = !nativeBlur && l.root.getWindowVisibility() == VISIBLE ? radius : 0;
-            if (home != homeBlur) {
-                homeBlur = home;
-                l.root.setRenderEffect(home == 0 ? null : RenderEffect.createBlurEffect(home, home, Shader.TileMode.CLAMP));
+            View root = home != null ? home.root : null;
+            int blur = !nativeBlur && root != null && root.getWindowVisibility() == VISIBLE ? radius : 0;
+            if (blur != homeBlur) {
+                homeBlur = blur;
+                if (root != null) root.setRenderEffect(blur == 0 ? null
+                        : RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP));
             }
             invalidate();
         }
@@ -535,13 +730,6 @@ class Edge {
                 @Override public void onAnimationEnd(Animator a) { end.run(); }
             });
             fade.start();
-        }
-
-        // Underdamped step. All the motion is based on elapsed time, independent of refresh rate.
-        float spring(long ms) {
-            if (ms >= 300) return 1;
-            double t = ms / 38.0;
-            return (float) (1 - Math.exp(-.7 * t) * (Math.cos(t) + .7 * Math.sin(t)));
         }
 
         @Override protected void onDraw(Canvas cv) {
@@ -599,10 +787,9 @@ class Edge {
             t.icon.setAlpha(alpha);
             cv.save();
             cv.translate(t.drawX - s / 2, t.drawY - s / 2);
-            cv.scale(s / l.iconSize, s / l.iconSize);
+            cv.scale(s / t.icon.getBounds().width(), s / t.icon.getBounds().height());
             t.icon.draw(cv);
             cv.restore();
-            t.icon.setAlpha(255);   // the home screen draws the same icon
         }
 
         /** The indicator stretches in place at the right edge, level with the start of the swipe. */
@@ -613,6 +800,7 @@ class Edge {
             final int surface, ink;
 
             Indicator() {
+                Context c = getContext();
                 boolean night = getResources().getConfiguration().isNightModeActive();
                 if (Build.VERSION.SDK_INT >= 34) {
                     surface = c.getColor(night ? android.R.color.system_secondary_container_dark
@@ -628,7 +816,7 @@ class Edge {
             void draw(Canvas cv, long since) {
                 if (gesture.state == BackGesture.State.HIDDEN) return;
                 boolean home = lit == HOME_LIT, armed = home || lit == BACK_LIT;
-                float active = armed ? spring(since) : 0;
+                float active = armed ? EdgeModel.spring(since) : 0;
                 // Stretch over the available pull before Home, then unwind on the way back.
                 float travel = Math.max(1, x0 - (cx - homeAt) - gesture.activatedAt);
                 float progress = Math.min(1, Math.max(0, (gesture.distance - gesture.activatedAt) / travel));
@@ -683,7 +871,8 @@ class Edge {
     // Leave the original touch with Home until a swipe actually starts. Long presses belong to
     // the app or widget, including drags which start in the rightmost column.
     boolean homeTouch(MotionEvent e) {
-        if (!enabled || !onHome) return false;
+        Launcher l = home;
+        if (!enabled || !onHome || l == null) return false;
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             if (e.getX() < l.root.getWidth() - dp(Handle.WIDTH)) return false;
         } else if (l.held != null || l.dragging || l.home.mode == 3) {
@@ -703,6 +892,7 @@ class Edge {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
+        final WindowManager wm = Edge.this.wm;   // its own screen's
         final Swipe swipe = new Swipe();
         Tap pending;
 
@@ -723,6 +913,7 @@ class Edge {
             // Immersive windows can reserve more than 200 dp of the edge. This window never takes
             // focus, so the foreground app still controls the actual navigation bar.
             WindowInsetsController bars = getWindowInsetsController();
+            if (bars == null) return;   // not attached
             bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             bars.hide(WindowInsets.Type.navigationBars());
         }
@@ -785,9 +976,12 @@ class Edge {
             lp.alpha = 0;
             wm.updateViewLayout(this, lp);
             // Wait for the frame that removes the handle from input dispatch.
-            SurfaceControl.Transaction frame = new SurfaceControl.Transaction();
-            frame.addTransactionCommittedListener(c.getMainExecutor(), () -> postOnAnimationDelayed(tap::send, 24));
-            getRootSurfaceControl().applyTransactionOnDraw(frame);
+            AttachedSurfaceControl root = getRootSurfaceControl();
+            if (root == null) postOnAnimationDelayed(tap::send, 32);   // no surface to ask: allow it two frames
+            else try (SurfaceControl.Transaction frame = new SurfaceControl.Transaction()) {
+                frame.addTransactionCommittedListener(app.getMainExecutor(), () -> postOnAnimationDelayed(tap::send, 24));
+                root.applyTransactionOnDraw(frame);   // merges it into the next frame's: ours is empty when closed
+            }
             invalidate();
             postDelayed(tap.timeout, 500);
         }
@@ -799,7 +993,7 @@ class Edge {
     }
 
     class Swipe {
-        final VelocityTracker velocity = VelocityTracker.obtain();
+        VelocityTracker velocity;   // only during a touch
         float x0, y0;
         long down;
         boolean tracking, moved;
@@ -807,6 +1001,12 @@ class Edge {
         void cancel() {
             if (tracking) close(false);
             tracking = false;
+            recycle();
+        }
+
+        void recycle() {
+            if (velocity != null) velocity.recycle();
+            velocity = null;
         }
 
         boolean touch(MotionEvent e) {
@@ -818,7 +1018,9 @@ class Edge {
                 down = e.getEventTime();
                 tracking = true;
                 moved = false;
-                velocity.clear();
+                recycle();
+                velocity = VelocityTracker.obtain();
+                prefetch();   // the recent apps, read by the time the finger has moved
             }
             if (!tracking) return false;
             if (action == MotionEvent.ACTION_CANCEL || e.getPointerCount() != 1
@@ -827,23 +1029,26 @@ class Edge {
                 cancel();
                 return consumed;
             }
+            if (velocity == null) velocity = VelocityTracker.obtain();
             velocity.addMovement(e);
             for (int i = 0; !moved && i < e.getHistorySize(); i++)
                 moved = Math.hypot(e.getHistoricalX(i) - e.getX() + x - x0,
-                        e.getHistoricalY(i) - e.getY() + y - y0) > l.slop;
-            moved |= Math.hypot(x - x0, y - y0) > l.slop;
+                        e.getHistoricalY(i) - e.getY() + y - y0) > slop;
+            moved |= Math.hypot(x - x0, y - y0) > slop;
             if (action == MotionEvent.ACTION_MOVE && moved && picker == null) open(x0, y0);
             boolean up = action == MotionEvent.ACTION_UP;
             if (up) tracking = false;
-            if (picker != null) {
+            boolean consumed = picker != null;
+            if (consumed) {
                 velocity.computeCurrentVelocity(1000);
                 picker.slide(x, y, e.getEventTime(), -velocity.getXVelocity(), up);
                 if (up) picker.release();
-                return true;
-            }
-            if (up && !moved && handle != null && e.getEventTime() - down < ViewConfiguration.getLongPressTimeout())
+            } else if (up && !moved && handle != null
+                    && e.getEventTime() - down < ViewConfiguration.getLongPressTimeout()) {
                 handle.forwardTap(e.getEventTime());
-            return false;
+            }
+            if (up) recycle();
+            return consumed;
         }
     }
 }

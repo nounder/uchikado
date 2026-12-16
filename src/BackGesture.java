@@ -3,30 +3,31 @@ package app.uchikado;
 /**
  * Right-edge Back, while the finger stays in the picker's navigation row. Distances are pixels inward,
  * times are MotionEvent times. Matches Android 16 QPR2 SystemUI's BackPanelController and EdgePanelParams.
- * The threshold timer is checked on movement. A quick release can commit before the arrow has popped out.
+ * The threshold timer is checked on movement, and by a timer for a finger held still (remainingActivationDelay,
+ * checkTimer). A quick release can commit before the arrow has popped out.
  */
-final class BackGesture {
-    enum State { HIDDEN, ENTRY, ACTIVE, INACTIVE }
-    State state = State.HIDDEN;
-    final float threshold;
-    final int edgeSlop, slop, minVelocity;
-    long entered, crossed = -1;
-    float delay, distance, direction, advance, activatedAt;
+public final class BackGesture {
+    public enum State { HIDDEN, ENTRY, ACTIVE, INACTIVE }
+    public State state = State.HIDDEN;
+    public final float threshold;
+    public final int edgeSlop, slop, minVelocity;
+    public long entered, crossed = -1;
+    public float delay, distance, direction, advance, activatedAt;
 
-    BackGesture(float density, int edgeSlop, int slop, int minVelocity) {
+    public BackGesture(float density, int edgeSlop, int slop, int minVelocity) {
         threshold = 16 * density;
         this.edgeSlop = edgeSlop;
         this.slop = slop;
         this.minVelocity = minVelocity;
     }
 
-    void reset() {
+    public void reset() {
         state = State.HIDDEN;
         crossed = -1;
         distance = direction = advance = 0;
     }
 
-    void move(float inward, float vertical, long now, float velocity) {
+    public void move(float inward, float vertical, long now, float velocity) {
         if (state == State.HIDDEN) {
             if (inward <= edgeSlop) return;
             state = State.ENTRY;
@@ -62,8 +63,23 @@ final class BackGesture {
         }
     }
 
-    boolean commit(float velocity) {
+    public boolean commit(float velocity) {
         return state == State.ACTIVE || (state == State.ENTRY && distance > threshold)
                 || (state != State.HIDDEN && direction > 3 * slop && velocity > minVelocity);
+    }
+
+    /** A finger held still past the threshold sends no more events. How long until checkTimer would activate:
+     *  the time to schedule it in, -1 if nothing is pending. */
+    public long remainingActivationDelay(long now) {
+        if (state == State.ACTIVE || state == State.HIDDEN || crossed < 0) return -1L;
+        return Math.max(0L, (long) Math.ceil(delay - (now - crossed)) + 1);
+    }
+
+    /** Activates as the next movement would have. True if it just did. */
+    public boolean checkTimer(long now) {
+        if (state == State.ACTIVE || state == State.HIDDEN || crossed < 0 || now - crossed <= delay) return false;
+        state = State.ACTIVE;
+        activatedAt = distance;
+        return true;
     }
 }

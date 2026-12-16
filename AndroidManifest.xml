@@ -17,14 +17,15 @@
     <!-- Android asks the user before binding a widget chosen in our picker -->
     <uses-permission android:name="android.permission.BIND_APPWIDGET" />
 
-    <application android:label="Uchikado" android:icon="@android:drawable/sym_def_app_icon">
+    <application android:label="Uchikado" android:icon="@mipmap/ic_launcher"
+        android:enableOnBackInvokedCallback="true">
         <activity android:name=".Launcher" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar"
             android:screenOrientation="portrait"
             android:launchMode="singleTask" android:clearTaskOnLaunch="true"
             android:stateNotNeeded="true" android:excludeFromRecents="true"
             android:resumeWhilePausing="true" android:windowSoftInputMode="adjustResize|stateHidden"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />

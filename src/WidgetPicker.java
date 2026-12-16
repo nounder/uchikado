@@ -8,10 +8,10 @@ import android.content.pm.ApplicationInfo;
 import android.graphics.drawable.Drawable;
 import android.graphics.Typeface;
 import android.text.TextUtils;
-import android.util.Size;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
 
 /** One list, with the selected app's widgets inserted just below it. Lives only while the dialog is open. */
 final class WidgetPicker extends BaseAdapter {
@@ -25,6 +25,10 @@ final class WidgetPicker extends BaseAdapter {
     final ListView list;
     final List<Group> groups = new ArrayList<>();
     final List<Row> rows = new ArrayList<>();
+    // App icons by package name, widget previews by provider. Read from the APKs once, off the main thread.
+    final Map<Object, Drawable> icons = new HashMap<>();
+    final Set<Object> loading = new HashSet<>();
+    final ExecutorService loader = Launcher.worker("uchikado-previews");
     String query = "", expanded;
 
     static boolean visible(AppWidgetProviderInfo info) {
@@ -73,6 +77,10 @@ final class WidgetPicker extends BaseAdapter {
         panel.addView(empty, -1, l.dp(440));
         list.setEmptyView(empty);
         dialog = builder.setView(panel).create();
+        dialog.setOnDismissListener(d -> {
+            loader.shutdownNow();
+            if (l.picker == this) l.picker = null;
+        });
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         list.setOnItemClickListener((parent, view, position, id) -> {
             Row row = rows.get(position);
@@ -88,7 +96,7 @@ final class WidgetPicker extends BaseAdapter {
         search.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
             public boolean onQueryTextSubmit(String text) { search.clearFocus(); return true; }
             public boolean onQueryTextChange(String text) {
-                query = text.trim().toLowerCase();
+                query = text.trim().toLowerCase(Locale.ROOT);
                 filter(true);
                 return true;
             }
@@ -102,10 +110,10 @@ final class WidgetPicker extends BaseAdapter {
         int selected = 0;
         for (Group g : groups) {
             List<Row> matches = new ArrayList<>();
-            boolean appMatch = g.name.toLowerCase().contains(query);
+            boolean appMatch = g.name.toLowerCase(Locale.ROOT).contains(query);
             for (Row r : g.widgets)
-                if (appMatch || r.title.toLowerCase().contains(query) || r.detail.toLowerCase().contains(query))
-                    matches.add(r);
+                if (appMatch || r.title.toLowerCase(Locale.ROOT).contains(query)
+                        || r.detail.toLowerCase(Locale.ROOT).contains(query)) matches.add(r);
             if (matches.isEmpty()) continue;
             if (typing && !query.isEmpty() && rows.isEmpty()) expanded = g.app.packageName;
             boolean show = g.app.packageName.equals(expanded);
@@ -138,16 +146,45 @@ final class WidgetPicker extends BaseAdapter {
         line.detail.setText(fits ? row.detail : "No room on home screen");
         line.detail.setVisibility(info == null || fits && row.detail.isEmpty() ? View.GONE : View.VISIBLE);
         if (info == null) {
-            line.icon.setImageDrawable(row.app.loadIcon(l.getPackageManager()));
             line.end.setText(row.detail);
         } else {
-            Drawable preview = info.loadPreviewImage(l, 160);
-            line.icon.setImageDrawable(preview == null ? info.loadIcon(l, 0) : preview);
-            Size size = l.home.widgetSize(info);
-            line.end.setText(size.getWidth() + " × " + size.getHeight());
+            HomeModel.CellSpan size = l.home.widgetSize(info);
+            line.end.setText(size.width() + " × " + size.height());
         }
+        showIcon(line, row);
         line.icon.getLayoutParams().width = l.dp(info == null ? 36 : 72);
         return line;
+    }
+
+    /** The cached picture, or none until the loader has it: a recycled line shows it only if it still wants it. */
+    void showIcon(Line line, Row row) {
+        AppWidgetProviderInfo info = row.widget;
+        Object key = info == null ? row.app.packageName : info.provider;
+        line.icon.setTag(key);
+        line.icon.setImageDrawable(icons.get(key));
+        if (icons.containsKey(key) || loader.isShutdown() || !loading.add(key)) return;
+        Context app = l.getApplicationContext();
+        int density = l.getResources().getDisplayMetrics().densityDpi;
+        loader.execute(() -> {
+            Drawable loaded = null;
+            try {
+                if (info == null) loaded = row.app.loadIcon(app.getPackageManager());
+                else {
+                    loaded = info.loadPreviewImage(app, density);
+                    if (loaded == null) loaded = info.loadIcon(app, density);
+                }
+            } catch (RuntimeException e) { /* uninstalled meanwhile: no picture */ }
+            Drawable drawable = loaded;
+            // Through the list: a line waiting in the recycler may never run what is posted to it.
+            list.post(() -> {
+                loading.remove(key);
+                icons.put(key, drawable);
+                if (drawable == null) return;
+                for (int i = 0; i < list.getChildCount(); i++)
+                    if (list.getChildAt(i) instanceof Line shown && key.equals(shown.icon.getTag()))
+                        shown.icon.setImageDrawable(drawable);
+            });
+        });
     }
 
     class Line extends LinearLayout {
@@ -159,6 +196,7 @@ final class WidgetPicker extends BaseAdapter {
             setGravity(Gravity.CENTER_VERTICAL);
             setPadding(l.dp(10), l.dp(9), l.dp(10), l.dp(9));
             addView(icon = new ImageView(c), l.dp(36), l.dp(40));
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
             LinearLayout labels = new LinearLayout(c);
             labels.setOrientation(VERTICAL);
             labels.setPadding(l.dp(12), 0, l.dp(8), 0);

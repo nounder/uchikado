@@ -10,13 +10,14 @@ import android.view.accessibility.AccessibilityEvent;
 /** Back, Home and short taps under the handle. No accessibility events or screen content. */
 public class Back extends AccessibilityService {
     static Back on;   // connected: turned on in Settings
-    static Edge edge;
+    static Edge edge;   // one per process: works even before Launcher opens
 
     @Override protected void onServiceConnected() {
         AccessibilityServiceInfo info = getServiceInfo();
         if (info == null || (info.getCapabilities() & AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) == 0) return;
         on = this;
-        if (edge != null) edge.update();
+        if (edge == null) edge = Edge.fromDisk(getApplicationContext());
+        edge.update();
     }
 
     boolean tap(int display, float x, float y, GestureResultCallback result) {
@@ -24,7 +25,11 @@ public class Back extends AccessibilityService {
         path.moveTo(x, y);
         GestureDescription tap = new GestureDescription.Builder().setDisplayId(display)
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, 32)).build();
-        return dispatchGesture(tap, result, null);
+        try {
+            return dispatchGesture(tap, result, null);
+        } catch (RuntimeException e) {   // disconnecting, or no such display any more
+            return false;
+        }
     }
 
     void disconnect() {

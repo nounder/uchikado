@@ -39,6 +39,7 @@ Turn on USB debugging (Settings → About phone → tap *Build number* 7 times, 
 ./install.sh                    # over USB
 ./install.sh pair IP:PORT       # over Wi-Fi, once: the "Pair device with pairing code" address
 ./install.sh IP:PORT            # over Wi-Fi: the address on the Wireless debugging screen
+./install.sh --uninstall        # remove the app and its accessibility service
 ```
 
 To switch back to your previous launcher: Settings → Apps → Default apps → Home app. Keep `debug.p12`: an app signed with another key can't update the installed one.
@@ -46,3 +47,7 @@ To switch back to your previous launcher: Settings → Apps → Default apps →
 ## Try it without a phone
 
 `./demo.sh` runs the launcher on an Android 16 Pixel Fold emulator and opens `demo/index.html`: screenshots, videos and a check of every step. The first run downloads about 2.3 GB.
+
+## Build and test
+
+`./build.sh` builds `build/uchikado.apk` and runs the unit tests on your computer. `RELEASE=1 ./build.sh` builds an APK shrunk by R8.

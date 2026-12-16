@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.res.Configuration;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.ShortcutInfo;
@@ -37,7 +38,6 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Log;
-import android.util.Size;
 import android.util.SizeF;
 import android.util.TypedValue;
 import android.view.*;
@@ -46,6 +46,10 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.*;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 
 /**
  * A minimal home screen.
@@ -55,10 +59,9 @@ import java.util.*;
  * Hold an app: its app actions (shortcuts), add to / remove from home, uninstall. Hold and move: drag it.
  * Hold an empty spot: add a widget, toggle app names or edge swipes. Hold a widget to move or remove it.
  */
-@SuppressWarnings("deprecation")
 public class Launcher extends Activity {
     // One home page. Cells come out about square on a foldable's either screen, so icons are as far apart down as across.
-    static final int COLS = 5, ROWS = 7, PER = COLS * ROWS;
+    static final int COLS = HomeModel.COLS, ROWS = HomeModel.ROWS, PER = HomeModel.PER;
     static final int BIND_WIDGET = 1, CONFIGURE_WIDGET = 2;
 
     final Map<String, App> apps = new HashMap<>();  // "package/.Activity" -> app
@@ -85,32 +88,47 @@ public class Launcher extends Activity {
     String held;          // app or widget being held (popup open) or dragged
     int heldFrom;         // its home slot, -1 if it comes from search
     int iconSize, slop;
+    int densityDpi, uiMode;    // as of the last configuration: icons are reloaded when either changes
+    float fontScale;
     SensorManager sensors;
     Sensor hinge;              // only foldables have one
     float hingeAngle = 180;    // 0 = closed, 180 = flat
-    Edge edge;
+    int loggedHinge = Integer.MIN_VALUE;
+    Edge edge;                 // outlives this activity: Back.edge
 
-    final OnBackInvokedCallback closeSearch = () -> search(false);
+    final IntPredicate occupied = this::occupied;
+    final OnBackInvokedCallback onBack = () -> { if (searching) search(false); };
     final SensorEventListener hingeMoved = new SensorEventListener() {
         @Override public void onSensorChanged(SensorEvent e) {
             hingeAngle = e.values[0];
-            Log.i("uchikado", "fold: " + foldState() + " (" + Math.round(hingeAngle) + "°)");
+            int deg = Math.round(hingeAngle);
+            if (deg == loggedHinge) return;
+            loggedHinge = deg;
+            Log.i("uchikado", "fold: " + foldState() + " (" + deg + "°)");
         }
         @Override public void onAccuracyChanged(Sensor s, int accuracy) { }
     };
 
-    final LauncherApps.Callback appsChanged = new LauncherApps.Callback() {
-        @Override public void onPackageRemoved(String p, UserHandle u) { loadApps(p); }
-        @Override public void onPackageAdded(String p, UserHandle u) { loadApps(p); }
-        @Override public void onPackageChanged(String p, UserHandle u) { loadApps(p); }
-        @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { loadApps(null); }
-        @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { loadApps(null); }
-    };
+    final LauncherApps.Callback appsChanged = new AppsChanged(this::loadApps);
 
-    class App {
+    /** Reloads the apps: the changed package, or null for all of them. */
+    static final class AppsChanged extends LauncherApps.Callback {
+        final Consumer<String> load;
+
+        AppsChanged(Consumer<String> load) { this.load = load; }
+
+        @Override public void onPackageRemoved(String p, UserHandle u) { load.accept(p); }
+        @Override public void onPackageAdded(String p, UserHandle u) { load.accept(p); }
+        @Override public void onPackageChanged(String p, UserHandle u) { load.accept(p); }
+        @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { load.accept(null); }
+        @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { load.accept(null); }
+    }
+
+    /** Knows nothing of the activity: the edge picker keeps the apps after Android destroys it. */
+    static final class App {
         final LauncherActivityInfo info;
         final String key, label;
-        Drawable icon;
+        Drawable icon, gridIcon;
 
         App(LauncherActivityInfo i) {
             info = i;
@@ -118,33 +136,56 @@ public class Launcher extends Activity {
             label = i.getLabel().toString();
         }
 
-        Drawable icon() {   // loaded on first use
-            if (icon == null) {
-                icon = info.getIcon(0);
-                icon.setBounds(0, 0, iconSize, iconSize);
-            }
+        Drawable icon(int size) {   // loaded on first use. Only ever drawn straight onto the home canvas
+            if (icon == null) icon = info.getIcon(0);
+            icon.setBounds(0, 0, size, size);
             return icon;
         }
+
+        /** A drawable of its own, for whoever sets a callback or an alpha on it: never the one Home draws. */
+        Drawable ownIcon(int size) {
+            Drawable.ConstantState state = icon(size).getConstantState();
+            Drawable own = state != null ? state.newDrawable().mutate() : info.getIcon(0);
+            own.setBounds(0, 0, size, size);
+            return own;
+        }
+
+        Drawable gridIcon(int size) {   // the search grid's
+            if (gridIcon == null) gridIcon = ownIcon(size);
+            return gridIcon;
+        }
+    }
+
+    /** One daemon thread for slow reads (the recent apps, widget previews), off the main thread. */
+    static ExecutorService worker(String name) {
+        return Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        la = getSystemService(LauncherApps.class);
+        // From the application: the apps' LauncherActivityInfo must not hold on to this activity.
+        la = getApplicationContext().getSystemService(LauncherApps.class);
         prefs = getPreferences(MODE_PRIVATE);
         loadSlots();
         names = prefs.getBoolean("names", false);
         iconSize = dp(56);
         slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        densityDpi = getResources().getConfiguration().densityDpi;
+        uiMode = getResources().getConfiguration().uiMode;
+        fontScale = getResources().getConfiguration().fontScale;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, onBack);
         sensors = getSystemService(SensorManager.class);
         hinge = sensors.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE);
-        edge = new Edge(this);
-        Back.edge = edge;
+        // The edge handle stays over other apps when Android destroys this activity: one per process.
+        if (Back.edge == null) Back.edge = new Edge(getApplicationContext(), prefs);
+        edge = Back.edge;
+        edge.attach(this);
 
-        Window w = getWindow();   // draw edge to edge, over the wallpaper
-        w.setDecorFitsSystemWindows(false);
-        w.setStatusBarColor(0);
-        w.setNavigationBarColor(0);
-        w.setNavigationBarContrastEnforced(false);
+        edgeToEdge(getWindow());   // over the wallpaper
 
         query = new EditText(this);
         query.setHint("Search apps");
@@ -178,7 +219,7 @@ public class Launcher extends Activity {
             public View getView(int i, View v, ViewGroup parent) {
                 TextView t = v != null ? (TextView) v : label(Launcher.this);
                 t.setText(results.get(i).label);
-                t.setCompoundDrawables(null, results.get(i).icon(), null, null);
+                t.setCompoundDrawables(null, results.get(i).gridIcon(iconSize), null, null);
                 return t;
             }
         });
@@ -219,12 +260,52 @@ public class Launcher extends Activity {
         host = new AppWidgetHost(this, 1) {
             @Override public void onAppWidgetRemoved(int id) { removeWidget(id); }
         };
-        for (int id : host.getAppWidgetIds()) {
-            AppWidgetProviderInfo info = AppWidgetManager.getInstance(this).getAppWidgetInfo(id);
-            if (info != null && slots.contains("widget:" + id)) showWidget(id, info);
+        // Bring the layout and the host's widget IDs back in step: an uninstalled provider, a crash mid-way.
+        AppWidgetManager manager = AppWidgetManager.getInstance(this);
+        HomeModel.WidgetCleanup cleanup = HomeModel.reconcileWidgets(slots, host.getAppWidgetIds(),
+                prefs.getInt("pendingWidget", 0), id -> manager.getAppWidgetInfo(id) != null);
+        for (int id : cleanup.validToShow()) {
+            AppWidgetProviderInfo info = manager.getAppWidgetInfo(id);
+            if (info != null) showWidget(id, info);
         }
+        for (int id : cleanup.orphanIdsToDelete()) host.deleteAppWidgetId(id);
+        if (cleanup.slotsModified()) saveSlots();
         loadApps(null);
         la.registerCallback(appsChanged);
+    }
+
+    @SuppressWarnings("deprecation")   // Android 15 is always edge to edge and ignores these; 13 and 14 need them
+    static void edgeToEdge(Window w) {
+        w.setDecorFitsSystemWindows(false);
+        w.setStatusBarColor(0);
+        w.setNavigationBarColor(0);
+        w.setNavigationBarContrastEnforced(false);
+    }
+
+    /** Dark mode and the other changes the manifest has us handle: reload the icons, which may be themed. */
+    @Override public void onConfigurationChanged(Configuration cfg) {
+        super.onConfigurationChanged(cfg);
+        boolean density = cfg.densityDpi != densityDpi;
+        boolean font = cfg.fontScale != fontScale;
+        boolean night = ((cfg.uiMode ^ uiMode) & Configuration.UI_MODE_NIGHT_MASK) != 0;
+        densityDpi = cfg.densityDpi;
+        fontScale = cfg.fontScale;
+        uiMode = cfg.uiMode;
+        iconSize = dp(56);
+        slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        if (density || font) {
+            ViewGroup.LayoutParams lp = anchor.getLayoutParams();
+            lp.width = lp.height = iconSize;
+            anchor.setLayoutParams(lp);
+            home.textMetrics();
+            home.requestLayout();
+        }
+        if (density || night) {
+            for (App a : apps.values()) a.icon = a.gridIcon = null;
+            adapter.notifyDataSetChanged();
+            home.invalidate();
+        }
+        edge.sync(this);
     }
 
     @Override protected void onStart() {
@@ -238,10 +319,11 @@ public class Launcher extends Activity {
     }
 
     @Override protected void onDestroy() {
+        getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(onBack);
+        if (menu != null) menu.dismiss();
         if (picker != null) picker.dialog.dismiss();
         la.unregisterCallback(appsChanged);
-        if (Back.edge == edge) Back.edge = null;
-        edge.remove();
+        edge.detach(this);   // the handle stays, over other apps
         super.onDestroy();
     }
 
@@ -249,7 +331,7 @@ public class Launcher extends Activity {
         super.onNewIntent(intent);
         if (menu != null) menu.dismiss();
         if (picker != null) picker.dialog.dismiss();
-        edge.close(false);
+        edge.cancelSwipes();
         if (searching) search(false);
         else if (hasWindowFocus()) home.snapTo(0);
     }
@@ -313,9 +395,7 @@ public class Launcher extends Activity {
             query.setText("");
             panel.setVisibility(View.VISIBLE);
             showKeyboard();
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, closeSearch);
         } else {
-            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(closeSearch);
             getWindow().getInsetsController().hide(WindowInsets.Type.ime());
             query.clearFocus();
         }
@@ -347,30 +427,44 @@ public class Launcher extends Activity {
     }
 
     void filter() {   // name matches, those starting with the query first
-        String q = query.getText().toString().trim().toLowerCase();
+        String q = query.getText().toString().trim().toLowerCase(Locale.ROOT);
         results.clear();
-        for (App a : sorted) if (a.label.toLowerCase().contains(q)) results.add(a);
-        results.sort(Comparator.comparing(a -> !a.label.toLowerCase().startsWith(q)));
+        for (App a : sorted) if (a.label.toLowerCase(Locale.ROOT).contains(q)) results.add(a);
+        results.sort(Comparator.comparing(a -> !a.label.toLowerCase(Locale.ROOT).startsWith(q)));
         adapter.notifyDataSetChanged();
         grid.setSelection(0);
     }
 
     void loadApps(String changedPackage) {
+        loadCatalog(la, apps, sorted, changedPackage);
+        if (held != null && !held.startsWith("widget:") && !apps.containsKey(held)) {   // uninstalled in our hand
+            if (dragging) finishDrag(false);
+            else held = null;
+            if (menu != null) menu.dismiss();
+        }
+        filter();
+        home.invalidate();
+        edge.sync(this);
+    }
+
+    /** All apps with a launcher icon, into apps and sorted. Those already there keep their loaded icons, except
+     *  the changed package's. */
+    static void loadCatalog(LauncherApps la, Map<String, App> apps, List<App> sorted, String changedPackage) {
         Map<String, App> old = new HashMap<>(apps);
         apps.clear();
         sorted.clear();
         for (LauncherActivityInfo i : la.getActivityList(null, Process.myUserHandle())) {
-            App a = old.get(i.getComponentName().flattenToShortString());   // keeps loaded icons
+            App a = old.get(i.getComponentName().flattenToShortString());
             if (a == null || i.getComponentName().getPackageName().equals(changedPackage)) a = new App(i);
             apps.put(a.key, a);
             sorted.add(a);
         }
         sorted.sort((x, y) -> x.label.compareToIgnoreCase(y.label));
-        filter();
-        home.invalidate();
     }
 
-    void launch(App a, View from, Rect r) {
+    void launch(App a, View from, Rect r) { launch(la, a, from, r); }
+
+    static void launch(LauncherApps la, App a, View from, Rect r) {
         try {
             la.startMainActivity(a.info.getComponentName(), a.info.getUser(), null,
                     ActivityOptions.makeScaleUpAnimation(from, r.left, r.top, r.width(), r.height()).toBundle());
@@ -380,6 +474,7 @@ public class Launcher extends Activity {
     /** Popup for a held app: its app actions, add to / remove from home, uninstall. */
     void hold(String key, int from, View at) {
         App a = apps.get(key);
+        if (a == null) return;   // uninstalled under the finger
         String pkg = a.info.getComponentName().getPackageName();
         held = key;
         heldFrom = from;
@@ -438,12 +533,12 @@ public class Launcher extends Activity {
 
     void pickWidget(int slot, String pkg) {
         search(false);
-        picker = new WidgetPicker(this, slot, pkg);
-        picker.dialog.setOnDismissListener(d -> picker = null);
+        picker = new WidgetPicker(this, slot, pkg);   // forgets itself here when dismissed
         picker.dialog.show();
     }
 
     /** Allocate only after selection. Keep the ID and cell across Android's permission and setup screens. */
+    @SuppressWarnings("deprecation")   // startActivityForResult: its replacement needs androidx
     void bindWidget(AppWidgetProviderInfo info, int slot) {
         int id = host.allocateAppWidgetId();
         prefs.edit().putInt("pendingWidget", id).putInt("widgetSlot", slot).apply();
@@ -461,6 +556,7 @@ public class Launcher extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")   // as above
     @Override protected void onActivityResult(int request, int result, Intent data) {
         if (request == BIND_WIDGET || request == CONFIGURE_WIDGET) widgetResult(request, result);
     }
@@ -508,10 +604,8 @@ public class Launcher extends Activity {
     void dropApp() {
         int to = home.slotAt(home.dragX, home.dragY);
         App there = appAt(to);
-        if (to >= 0 && to != heldFrom && widgetAt(to) == null) {
-            if (heldFrom >= 0) put(heldFrom, there == null ? "" : there.key);   // swap
-            put(there == null || heldFrom >= 0 ? to : firstFree(to / PER * PER), held);
-        }
+        if (HomeModel.dropApp(slots, heldFrom, held, to, there == null ? null : there.key, widgetAt(to) != null,
+                occupied)) saveSlots();
     }
 
     void finishDrag(boolean drop) {
@@ -519,54 +613,40 @@ public class Launcher extends Activity {
         if (home.dragWidget != null) {
             if (drop) home.dropWidget();
             home.dragWidget = null;
-        } else if (drop) dropApp();
+        } else if (drop && apps.containsKey(held)) dropApp();
         dragging = false;
         held = null;
         home.invalidate();
         home.snapTo(Math.round(home.scroll / home.panes) * home.panes);
     }
 
-    String keyAt(int s) { return s >= 0 && s < slots.size() ? slots.get(s) : ""; }
+    String keyAt(int s) { return HomeModel.keyAt(slots, s); }
     App appAt(int s) { return apps.get(keyAt(s)); }
     AppWidgetHostView widgetAt(int s) { return widgets.get(keyAt(s)); }
     boolean occupied(int s) { return appAt(s) != null || widgetAt(s) != null; }
 
-    int firstFree(int s) {
-        while (occupied(s)) s++;
-        return s;
-    }
+    int firstFree(int s) { return HomeModel.firstFree(s, occupied); }
 
-    int usedPages() {
-        int n = 0;
-        for (int s = 0; s < slots.size(); s++) if (occupied(s)) n = s / PER + 1;
-        return n;
-    }
+    int usedPages() { return HomeModel.usedPages(slots.size(), occupied); }
 
     void put(int s, String key) {
         setSlot(s, key);
         saveSlots();
     }
 
-    void setSlot(int s, String key) {
-        while (slots.size() <= s) slots.add("");
-        slots.set(s, key);
-    }
+    void setSlot(int s, String key) { HomeModel.setSlot(slots, s, key); }
 
     void saveSlots() {
         prefs.edit().putString("slots", String.join("\n", slots)).putInt("cols", COLS).putInt("rows", ROWS).apply();
         home.invalidate();
+        edge.sync(this);
     }
 
     /** The saved home layout. One saved on a smaller grid (4×5, before "cols" and "rows" were saved too) keeps each
      *  app's page, row and column; the grid only ever grew. */
     void loadSlots() {
-        String[] saved = prefs.getString("slots", "").split("\n", -1);
-        int cols = prefs.getInt("cols", 4), per = cols * prefs.getInt("rows", 5);
-        for (int s = 0; s < saved.length; s++) {
-            if (saved[s].isEmpty()) continue;
-            int to = s / per * PER + s % per / cols * COLS + s % cols;
-            setSlot(to, saved[s]);
-        }
+        slots.addAll(HomeModel.migrateSlots(prefs.getString("slots", null), prefs.getInt("cols", 4),
+                prefs.getInt("rows", 5)));
     }
 
     TextView label(Context c) {
@@ -593,13 +673,13 @@ public class Launcher extends Activity {
         float scroll;          // index of the rightmost visible page
         float x0, y0, scroll0, dragX, dragY;
         AppWidgetHostView dragWidget;
-        Size dragSize;
+        HomeModel.CellSpan dragSize;
         float grabX, grabY;
         int dragEdge;
         ValueAnimator snap;
         final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final VelocityTracker velocity = VelocityTracker.obtain();
+        VelocityTracker velocity;   // only during a touch
         final Runnable longPress = () -> {
             int s = slotAt(x0, y0);
             mode = 3;
@@ -634,9 +714,25 @@ public class Launcher extends Activity {
             super(Launcher.this);
             text.setColor(Color.WHITE);
             text.setTextAlign(Paint.Align.CENTER);
+            textMetrics();
+            paint.setColor(Color.WHITE);
+        }
+
+        void textMetrics() {   // again when the screen density changes
             text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12, getResources().getDisplayMetrics()));
             text.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
-            paint.setColor(Color.WHITE);
+        }
+
+        void recycleVelocity() {
+            if (velocity != null) velocity.recycle();
+            velocity = null;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(longPress);
+            removeCallbacks(turnPage);
+            recycleVelocity();
+            super.onDetachedFromWindow();
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
@@ -649,23 +745,21 @@ public class Launcher extends Activity {
             pw = (float) w / panes;
             cw = pw / COLS;
             ch = (h - dp(40)) / (float) ROWS;              // room for the dots
-            scroll = Math.min((int) scroll / panes * panes, pages() - panes);
+            scroll = HomeModel.clampScrollOnResize(scroll, panes, pages());
             if (picker != null) picker.notifyDataSetChanged();
         }
 
-        // The saved corners determine the actual footprint, even after a screen size change.
-        Size footprint(int start) {
-            int end = slots.lastIndexOf(slots.get(start));
-            return new Size(end % COLS - start % COLS + 1, end / COLS - start / COLS + 1);
-        }
+        // The saved corners determine the actual footprint, even after a screen size change. Null: nothing there.
+        HomeModel.CellSpan footprint(int start) { return HomeModel.footprint(slots, start); }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             float density = getResources().getDisplayMetrics().density;
             widgets.forEach((key, view) -> {
                 int start = slots.indexOf(key);
-                Size size = footprint(start);
-                int w = Math.round(size.getWidth() * cw);
-                int h = Math.round(size.getHeight() * ch);
+                HomeModel.CellSpan size = start < 0 ? null : footprint(start);
+                if (size == null) return;   // not in the layout (any more): leave it where it is
+                int w = Math.round(size.width() * cw);
+                int h = Math.round(size.height() * ch);
                 if (w != view.getWidth() || h != view.getHeight())
                     view.updateAppWidgetSize(new Bundle(), List.of(new SizeF(w / density, h / density)));
                 view.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
@@ -675,54 +769,29 @@ public class Launcher extends Activity {
             });
         }
 
-        int span(int cells, int minPixels, float cellSize, int limit) {
-            if (cells <= 0) cells = (int) Math.ceil(minPixels / cellSize);
-            return Math.max(1, Math.min(cells, limit));
+        HomeModel.CellSpan widgetSize(AppWidgetProviderInfo info) {
+            return new HomeModel.CellSpan(HomeModel.span(info.targetCellWidth, info.minWidth, cw, COLS),
+                    HomeModel.span(info.targetCellHeight, info.minHeight, ch, ROWS));
         }
 
-        Size widgetSize(AppWidgetProviderInfo info) {
-            return new Size(span(info.targetCellWidth, info.minWidth, cw, COLS),
-                    span(info.targetCellHeight, info.minHeight, ch, ROWS));
+        boolean widgetFits(int start, HomeModel.CellSpan size, String moving) {
+            return HomeModel.widgetFits(slots, start, size, moving, occupied);
         }
 
-        boolean widgetFits(int start, Size size, String moving) {
-            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++) {
-                int s = start + y * COLS + x;
-                if (occupied(s) && !keyAt(s).equals(moving)) return false;
-            }
-            return true;
-        }
-
-        void writeWidget(String key, int start, Size size) {
-            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++)
+        void writeWidget(String key, int start, HomeModel.CellSpan size) {
+            for (int y = 0; y < size.height(); y++) for (int x = 0; x < size.width(); x++)
                 setSlot(start + y * COLS + x, key);
             saveSlots();
             requestLayout();
         }
 
-        // Prefer the nearest free rectangle on the pressed page, then try the other home pages.
-        int widgetStart(int slot, Size size) {
-            int maxX = COLS - size.getWidth(), maxY = ROWS - size.getHeight();
-            int col = Math.min(slot % COLS, maxX), row = Math.min(slot % PER / COLS, maxY);
-            int count = pages();
-            for (int i = 0; i < count; i++) {
-                int first = (slot / PER + i) % count * PER;
-                int best = -1, distance = Integer.MAX_VALUE;
-                for (int y = 0; y <= maxY; y++) for (int x = 0; x <= maxX; x++) {
-                    int d = Math.abs(x - col) + Math.abs(y - row);
-                    int start = first + y * COLS + x;
-                    if (d >= distance || !widgetFits(start, size, null)) continue;
-                    if (d == 0) return start;
-                    best = start;
-                    distance = d;
-                }
-                if (best >= 0) return best;
-            }
-            return -1;
+        // Prefer the nearest free rectangle on the pressed page, then try the other home pages. -1: no room.
+        int widgetStart(int slot, HomeModel.CellSpan size) {
+            return HomeModel.widgetStart(slots, slot, size, pages(), occupied);
         }
 
         void placeWidget(int id, AppWidgetProviderInfo info, int slot) {
-            Size size = widgetSize(info);
+            HomeModel.CellSpan size = widgetSize(info);
             int start = widgetStart(slot, size);
             if (start < 0) {
                 Toast.makeText(Launcher.this, "No room on home screen", Toast.LENGTH_SHORT).show();
@@ -735,22 +804,15 @@ public class Launcher extends Activity {
             if (page != scroll) snapTo(page);
         }
 
-        int pages() {   // while dragging there is one more, empty page to drop onto
-            int n = Math.max(1, usedPages() + (dragging ? 1 : 0));
-            return (n + panes - 1) / panes * panes;
-        }
+        // while dragging there is one more, empty page to drop onto
+        int pages() { return HomeModel.pages(usedPages(), panes, dragging); }
 
-        float pageX(int page) { return (panes - 1 - page + scroll) * pw; }   // its left edge
+        float cellX(int s) { return HomeModel.cellX(s, panes, scroll, pw, cw); }
 
-        float cellX(int s) { return pageX(s / PER) + s % COLS * cw; }
-
-        float cellY(int s) { return s % PER / COLS * ch; }
+        float cellY(int s) { return HomeModel.cellY(s, ch); }
 
         int slotAt(float x, float y) {
-            if (x < 0 || x >= getWidth() || y < 0 || y >= ROWS * ch) return -1;
-            int page = (int) Math.ceil(panes + scroll - x / pw) - 1, row = (int) (y / ch);
-            int col = Math.min(COLS - 1, (int) ((x - pageX(page)) / cw));
-            return page < 0 || page >= pages() ? -1 : page * PER + row * COLS + col;
+            return HomeModel.slotAt(x, y, getWidth(), panes, scroll, pw, cw, ch, pages());
         }
 
         @Override protected void dispatchDraw(Canvas c) {
@@ -773,8 +835,8 @@ public class Launcher extends Activity {
                     paint.setColor(widgetFits(t, dragSize, held) ? Color.WHITE : 0xffff6868);
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(dp(2));
-                    c.drawRoundRect(x + dp(2), y + dp(2), x + dragSize.getWidth() * cw - dp(2),
-                            y + dragSize.getHeight() * ch - dp(2), dp(16), dp(16), paint);
+                    c.drawRoundRect(x + dp(2), y + dp(2), x + dragSize.width() * cw - dp(2),
+                            y + dragSize.height() * ch - dp(2), dp(16), dp(16), paint);
                     paint.setStyle(Paint.Style.FILL);
                     paint.setColor(Color.WHITE);
                 }
@@ -782,7 +844,8 @@ public class Launcher extends Activity {
                 int t = slotAt(dragX, dragY);
                 paint.setAlpha(40);
                 if (t >= 0 && widgetAt(t) == null) c.drawRoundRect(cellX(t), cellY(t), cellX(t) + cw, cellY(t) + ch, dp(16), dp(16), paint);
-                drawApp(c, apps.get(held), dragX, dragY);
+                App dragged = apps.get(held);
+                if (dragged != null) drawApp(c, dragged, dragX, dragY);
             }
             int n = pages(), on = Math.round(scroll);
             for (int i = 0; i < n; i++) {
@@ -797,7 +860,7 @@ public class Launcher extends Activity {
             c.save();
             c.translate(cx - size / 2, top);
             c.scale(k, k);
-            a.icon().draw(c);
+            a.icon(iconSize).draw(c);
             c.restore();
             if (!names) return;
             CharSequence name = TextUtils.ellipsize(a.label, text, cw - dp(8), TextUtils.TruncateAt.END);
@@ -810,8 +873,11 @@ public class Launcher extends Activity {
 
         @Override public boolean dispatchTouchEvent(MotionEvent e) {
             float x = e.getX(), y = e.getY();
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) velocity.clear();
-            velocity.addMovement(e);
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                recycleVelocity();
+                velocity = VelocityTracker.obtain();
+            }
+            if (velocity != null) velocity.addMovement(e);
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     if (snap != null) snap.cancel();
@@ -843,17 +909,28 @@ public class Launcher extends Activity {
                     int s = slotAt(x, y);
                     if (mode == 0 && appAt(s) != null)
                         launch(appAt(s), this, new Rect((int) cellX(s), (int) cellY(s), (int) (cellX(s) + cw), (int) (cellY(s) + ch)));
-                    // fall through
+                    endTouch();
+                    break;
                 case MotionEvent.ACTION_CANCEL:
-                    removeCallbacks(longPress);
-                    if (mode == 1) {   // settle on a page (pair of pages when unfolded); a fling goes one further
-                        velocity.computeCurrentVelocity(1000);
-                        float v = velocity.getXVelocity(), g = scroll / panes;
-                        snapTo((int) (Math.abs(v) < dp(300) ? Math.round(g) : v > 0 ? Math.ceil(g) : Math.floor(g)) * panes);
-                    }
+                    endTouch();
+                    break;
+                default:
             }
             super.dispatchTouchEvent(e);   // widgets handle their own taps and vertical scrolling
             return true;
+        }
+
+        void endTouch() {
+            removeCallbacks(longPress);
+            if (mode == 1) {   // settle on a page (pair of pages when unfolded); a fling goes one further
+                float v = 0;
+                if (velocity != null) {
+                    velocity.computeCurrentVelocity(1000);
+                    v = velocity.getXVelocity();
+                }
+                snapTo(HomeModel.flingSnapPage(scroll, v, dp(300), panes));
+            }
+            recycleVelocity();
         }
 
         void snapTo(int page) {
@@ -870,6 +947,10 @@ public class Launcher extends Activity {
             dragWidget = widgets.get(held);
             if (dragWidget == null) return;
             dragSize = footprint(heldFrom);
+            if (dragSize == null) {   // not in the layout: nothing to move
+                dragWidget = null;
+                return;
+            }
             grabX = x0 - cellX(heldFrom);
             grabY = y0 - cellY(heldFrom);
             dragWidget.bringToFront();
@@ -877,14 +958,8 @@ public class Launcher extends Activity {
 
         // Snap the top left to the grid, keeping the entire widget on the page under the finger.
         int widgetTarget() {
-            int slot = slotAt(dragX, dragY);
-            if (slot < 0) return -1;
-            int page = slot / PER;
-            int col = Math.round((dragX - grabX - pageX(page)) / cw);
-            int row = Math.round((dragY - grabY) / ch);
-            col = Math.max(0, Math.min(COLS - dragSize.getWidth(), col));
-            row = Math.max(0, Math.min(ROWS - dragSize.getHeight(), row));
-            return page * PER + row * COLS + col;
+            return HomeModel.widgetTarget(dragX, dragY, grabX, grabY, dragSize, getWidth(), panes, scroll, pw, cw, ch,
+                    pages());
         }
 
         void dropWidget() {
