@@ -9,15 +9,18 @@ cd "$(dirname "$0")"
 T=.tools
 J=${JAVA_HOME:-$PWD/$T/jdk}
 [ -d "$J/Contents/Home" ] && J=$J/Contents/Home   # macOS JDK layout
-rm -rf build && mkdir -p build/classes build/tools
+rm -rf build && mkdir -p build/classes build/tools build/device-tools
 
 # 1. Compile resources and link the manifest into an unsigned APK. DEBUGGABLE=1 lets demo.sh seed data
 $T/aapt2 compile --dir res -o build/res.zip
 $T/aapt2 link ${DEBUGGABLE:+--debug-mode} --manifest AndroidManifest.xml -I $T/android.jar -o build/app.apk build/res.zip
 # 2. The app: Java -> .class
 "$J/bin/javac" --release 17 -encoding UTF-8 -Xlint:all -Werror -cp $T/android.jar -d build/classes src/*.java
-# 3. The host tools, compiled once: Test, Sign, and for demo.sh Demo, Png and EdgeCheck
+# 3a. The host tools, compiled once: Test, Sign, Demo and EdgeCheck
 "$J/bin/javac" --release 17 -encoding UTF-8 -Xlint:all -Werror -cp "$T/apksig.jar:build/classes" -d build/tools tools/*.java
+# 3b. The demo's runner on the emulator, checked on every build; tools/Demo.java dexes it into its own APK
+"$J/bin/javac" --release 17 -encoding UTF-8 -Xlint:all -Werror -cp $T/android.jar -d build/device-tools \
+  tools/EdgePixels.java tools/device/*.java
 # 4. Unit and fuzz tests of the Android-free classes, on this computer
 [ "${SKIP_TESTS:-}" = 1 ] || "$J/bin/java" -ea -cp "build/classes:build/tools" Test
 # 5. .class -> classes.dex, added to the APK. A debuggable build is never shrunk

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The demo's runner: it instruments itself, so it lives in its own process and survives everything the scenario
+     does to app.uchikado and com.example.demo. largeHeap: full-size screenshots wait in memory to be halved. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.uchikado.demo">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
+    <application android:label="Uchikado Demo" android:largeHeap="true" />
+    <instrumentation android:name=".DemoDevice" android:targetPackage="app.uchikado.demo" />
+</manifest>

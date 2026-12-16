@@ -5,6 +5,12 @@ import app.uchikado.EdgeModel.PickerSlot;
 import app.uchikado.EdgeModel.RecentComponent;
 import app.uchikado.HomeModel;
 import app.uchikado.HomeModel.CellSpan;
+import app.uchikado.demo.EdgePixels;
+import app.uchikado.demo.EdgePixels.Pixels;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -16,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.IntPredicate;
 
 /** Host tests of the Android-free models: java -ea -cp build/... Test. Exits non-zero on any failure. */
@@ -53,6 +60,7 @@ public final class Test {
         backGesture();
         homeModel();
         edgeModel();
+        edgePixels();
         long ms = (System.nanoTime() - start) / 1_000_000;
         if (!failed.isEmpty()) {
             System.err.println("Test: " + failed.size() + " of " + (passed + failed.size()) + " suites FAILED: " + failed);
@@ -1066,5 +1074,212 @@ public final class Test {
                 check(b <= a + 1e-6f && b >= -1e-6f && b <= 1, "smooth, never rising: " + b);
             }
         });
+    }
+
+    // ----------------------------------------------------------------------------------------------- EdgePixels
+
+    /** A raw screenshot: w, h, format (and a colour space after a 16-byte header), then one RGBA pixel per int. */
+    static byte[] raw(int headerBytes, int w, int h, int... rgba) {
+        ByteBuffer b = ByteBuffer.allocate(headerBytes + 4 * rgba.length).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0, w).putInt(4, h).putInt(8, 1);
+        b.order(ByteOrder.BIG_ENDIAN);   // 0xRRGGBBAA: R is the first byte
+        for (int i = 0; i < rgba.length; i++) b.putInt(headerBytes + 4 * i, rgba[i]);
+        return b.array();
+    }
+
+    static List<Integer> ints(int[] values) { return Arrays.stream(values).boxed().toList(); }
+
+    static String invalidRaw(String label, byte[] bytes) {
+        try {
+            EdgePixels.downsampleRaw(label, bytes);
+        } catch (IOException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("expected an IOException for " + bytes.length + " bytes");
+    }
+
+    static Pixels flat(int w, int h, int rgb) {
+        int[] pixels = new int[w * h];
+        Arrays.fill(pixels, rgb);
+        return new Pixels(w, h, pixels);
+    }
+
+    /** As flat(), with a checkerboard of the two colours in the square around cx, cy. */
+    static Pixels checkered(int w, int h, int rgb, int other, int cx, int cy, int radius) {
+        Pixels p = flat(w, h, rgb);
+        for (int y = cy - radius; y <= cy + radius; y++) for (int x = cx - radius; x <= cx + radius; x++)
+            if (x % 2 == 0) p.rgb()[y * w + x] = other;
+        return p;
+    }
+
+    static String failures(Function<String, Pixels> loader, String... checks) {
+        try {
+            EdgePixels.run(loader, checks);
+        } catch (AssertionError e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("expected failures from " + List.of(checks));
+    }
+
+    static void edgePixels() {
+        suite("pixels: raw headers", () -> {
+            int[] rgba = {0x10203040, 0x30405060, 0x50607080, 0x7080900a};
+            for (int header : new int[]{12, 16}) {
+                Pixels p = unchecked(() -> EdgePixels.downsampleRaw("x.raw", raw(header, 2, 2, rgba)));
+                eq(1, p.width());
+                eq(1, p.height());
+                eq(List.of(0xFF405060), ints(p.rgb()));   // R, G, B in that order; opaque, whatever the alpha
+            }
+            Pixels wide = unchecked(() -> EdgePixels.downsampleRaw("x.raw", raw(16, 4, 2,
+                    0xff000000, 0xff000000, 0x00ff0000, 0x00ff0000, 0xff000000, 0xff000000, 0x00ff0000, 0x0000ff00)));
+            eq(2, wide.width());
+            eq(List.of(0xFFFF0000, 0xFF00BF40), ints(wide.rgb()));   // (4 * 255 + 2) / 4, (3 * 255 + 2) / 4, 257 / 4
+            // An odd size: the last column and row are dropped.
+            int[] odd = new int[15];
+            Arrays.fill(odd, 0x0a0b0cff);
+            Pixels dropped = unchecked(() -> EdgePixels.downsampleRaw("x.raw", raw(12, 5, 3, odd)));
+            eq(2, dropped.width());
+            eq(1, dropped.height());
+            eq(List.of(0xFF0A0B0C, 0xFF0A0B0C), ints(dropped.rgb()));
+            Pixels single = unchecked(() -> EdgePixels.downsampleRaw("x.raw", raw(16, 1, 1, 0xffffffff)));
+            eq(List.of(0xFF000000), ints(single.rgb()));   // nothing to average: 1x1, black
+        });
+
+        suite("pixels: rounded average", () -> {
+            // (0 + 0 + 0 + 2 + 2) / 4 == 1, (0 + 0 + 1 + 2 + 2) / 4 == 1, (0 + 0 + 0 + 1 + 2) / 4 == 0
+            Pixels p = unchecked(() -> EdgePixels.downsampleRaw("x.raw",
+                    raw(16, 2, 2, 0x000000ff, 0x000000ff, 0x000100ff, 0x020201ff)));
+            eq(List.of(0xFF010100), ints(p.rgb()));
+            p = unchecked(() -> EdgePixels.downsampleRaw("x.raw",
+                    raw(16, 2, 2, 0xff0001ff, 0xff0001ff, 0xff0001ff, 0xfe0003ff)));
+            eq(List.of(0xFFFF0002), ints(p.rgb()));   // 1021 / 4 rounds to 255; no carry between channels
+        });
+
+        suite("pixels: invalid raw screenshots", () -> {
+            eq("Invalid raw screenshot a.raw (0 bytes, header w=0 h=0)", invalidRaw("a.raw", new byte[0]));
+            eq("Invalid raw screenshot a.raw (15 bytes, header w=0 h=0)", invalidRaw("a.raw", new byte[15]));
+            eq("Invalid raw screenshot a.raw (16 bytes, header w=0 h=0)", invalidRaw("a.raw", new byte[16]));
+            byte[] ok = raw(16, 2, 2, 1, 2, 3, 4);
+            eq("Invalid raw screenshot b (31 bytes, header w=2 h=2)", invalidRaw("b", Arrays.copyOf(ok, 31)));
+            eq("Invalid raw screenshot b (33 bytes, header w=2 h=2)", invalidRaw("b", Arrays.copyOf(ok, 33)));
+            eq("Invalid raw screenshot b (24 bytes, header w=2 h=2)", invalidRaw("b", raw(8, 2, 2, 1, 2, 3, 4)));
+            eq("Invalid raw screenshot b (32 bytes, header w=-2 h=2)", invalidRaw("b", raw(16, -2, 2, 1, 2, 3, 4)));
+            eq("Invalid raw screenshot b (32 bytes, header w=2 h=0)", invalidRaw("b", raw(16, 2, 0, 1, 2, 3, 4)));
+            eq("Invalid raw screenshot b (32 bytes, header w=16385 h=1)", invalidRaw("b", raw(16, 16385, 1, 1, 2, 3, 4)));
+            eq("Invalid raw screenshot b (32 bytes, header w=65536 h=65536)",
+                    invalidRaw("b", raw(16, 65536, 65536, 1, 2, 3, 4)));   // w * h * 4 overflows an int
+        });
+
+        suite("pixels: ARGB agrees with raw RGBA", () -> {
+            Random r = new Random(0x5eedL);
+            for (int run = 0; run < 200; run++) {
+                int w = 1 + r.nextInt(9), h = 1 + r.nextInt(9);
+                int[] rgba = new int[w * h], argb = new int[w * h];
+                for (int i = 0; i < rgba.length; i++) {
+                    rgba[i] = r.nextInt();
+                    argb[i] = rgba[i] << 24 | rgba[i] >>> 8;   // the same pixel, alpha first
+                }
+                Pixels fromRaw = unchecked(() -> EdgePixels.downsampleRaw("x.raw", raw(r.nextBoolean() ? 12 : 16, w, h, rgba)));
+                Pixels fromArgb = EdgePixels.downsampleArgb(w, h, argb);
+                eq(Math.max(1, w / 2), fromArgb.width());
+                eq(Math.max(1, h / 2), fromArgb.height());
+                eq(fromRaw.width(), fromArgb.width());
+                eq(fromRaw.height(), fromArgb.height());
+                eq(ints(fromRaw.rgb()), ints(fromArgb.rgb()));
+                for (int p : fromArgb.rgb()) eq(0xFF, p >>> 24);
+            }
+            eq(List.of(0xFF405060), ints(EdgePixels.downsampleArgb(2, 2,
+                    new int[]{0x40102030, 0x60304050, 0x80506070, 0x0a708090, 0x12345678}).rgb()));   // a longer array
+            for (int[] bad : new int[][]{{0, 2, 4}, {2, 0, 4}, {-1, 2, 4}, {2, 2, 3}, {65536, 65536, 4}})
+                try {
+                    EdgePixels.downsampleArgb(bad[0], bad[1], new int[bad[2]]);
+                    throw new AssertionError("expected an IllegalArgumentException for " + Arrays.toString(bad));
+                } catch (IllegalArgumentException expected) { }
+        });
+
+        suite("pixels: checks", () -> {
+            eq(10, EdgePixels.CHECKS.size());
+            Pixels plain = flat(520, 300, 0xFF202020);
+            Pixels detailed = checkered(520, 300, 0xFF202020, 0xFFE0E0E0, 497, 96, 5);
+            Map<String, Pixels> shots = new HashMap<>(Map.of("enabled", plain, "disabled", detailed));
+            EdgePixels.run(shots::get, "change");
+            EdgePixels.run(shots::get);   // no checks: nothing to load
+            shots.put("disabled", plain);
+            eq("change: System blur change, contrast enabled 0 → disabled 0 (expected enabled ≤ 15, disabled ≥ enabled"
+                    + " + 12)", failures(shots::get, "change"));
+            // Only green counts.
+            shots.put("disabled", checkered(520, 300, 0xFF202020, 0xFFE020E0, 497, 96, 5));
+            check(failures(shots::get, "change").startsWith("change: "), "red and blue are not measured");
+            shots.put("disabled", checkered(520, 300, 0xFF202020, 0xFF20E020, 497, 96, 5));
+            EdgePixels.run(shots::get, "change");
+            try {
+                EdgePixels.run(shots::get, "change", "nope");
+                throw new AssertionError("expected an IllegalArgumentException");
+            } catch (IllegalArgumentException e) {
+                eq("Unknown check nope: expected all or one of " + EdgePixels.CHECKS, e.getMessage());
+            }
+        });
+
+        suite("pixels: every failure is collected", () -> {
+            Function<String, Pixels> missing = name -> {
+                throw new UncheckedIOException(new IOException("Missing screenshot edge-" + name + ".png"));
+            };
+            String[] lines = failures(missing, "all").split("\n");
+            eq(EdgePixels.CHECKS.size(), lines.length);
+            for (int i = 0; i < lines.length; i++)
+                check(lines[i].startsWith(EdgePixels.CHECKS.get(i) + ": Missing screenshot edge-"), lines[i]);
+            eq("native: Missing screenshot edge-near.png", lines[0]);
+            eq("pull: Missing screenshot edge-peek.png\nnative: Missing screenshot edge-near.png",
+                    failures(missing, "pull", "native"));
+            eq("unfold: Missing screenshot edge-unfolded.png", failures(name -> null, "unfold"));
+            // One passes, one fails: only the failure is reported.
+            Map<String, Pixels> shots = Map.of("enabled", flat(520, 300, 0xFF202020),
+                    "disabled", checkered(520, 300, 0xFF202020, 0xFFE0E0E0, 497, 96, 5));
+            eq("unfold: Missing screenshot edge-unfolded.png", failures(shots::get, "change", "unfold", "change"));
+        });
+
+        suite("pixels: bounds", () -> {
+            Function<String, Pixels> tiny = name -> flat(10, 10, 0xFFFFFFFF);
+            eq("native: Pixel 0, 500 is outside the 10x10 screenshot", failures(tiny, "native"));
+            eq("activity: Pixel 260, 190 is outside the 10x10 screenshot", failures(tiny, "activity"));
+            eq("change: Area 497, 96 ±20 is outside the 10x10 screenshot", failures(tiny, "change"));
+            eq("anchor: Area 493, 523 ±10 is outside the 10x10 screenshot", failures(tiny, "anchor"));
+            eq("unfold: Area 983, 417 ±20 is outside the 520x1200 screenshot",
+                    failures(name -> flat(520, 1200, 0xFF000000), "unfold"));   // the cover display's size
+            // A square partly on the image is measured where it is: here, the last two columns.
+            Function<String, Pixels> edge = name -> name.equals("enabled") ? flat(479, 300, 0xFF202020)
+                    : checkered(479, 300, 0xFF202020, 0xFFE0E0E0, 477, 96, 1);
+            EdgePixels.run(edge, "change");
+            eq("change: Area 497, 96 ±20 is outside the 478x300 screenshot",
+                    failures(name -> flat(478, 300, 0xFF202020), "change"));
+            for (int[] bad : new int[][]{{0, 1, 0}, {1, 0, 0}, {2, 2, 3}, {2, 2, 5}})
+                try {
+                    new Pixels(bad[0], bad[1], new int[bad[2]]);
+                    throw new AssertionError("expected an IllegalArgumentException for " + Arrays.toString(bad));
+                } catch (IllegalArgumentException expected) { }
+        });
+
+        suite("pixels: each screenshot is loaded once per run", () -> {
+            List<String> loaded = new ArrayList<>();
+            Function<String, Pixels> loader = name -> {
+                loaded.add(name);
+                return flat(520, 600, 0xFF000000);
+            };
+            String[] lines = failures(loader, "anchor", "pull", "anchor").split("\n");
+            eq(3, lines.length);
+            eq(List.of("peek", "pull", "home"), loaded);
+            failures(loader, "pull");   // a new run loads again
+            eq(List.of("peek", "pull", "home", "peek", "pull"), loaded);
+        });
+    }
+
+    interface RawCall { Pixels get() throws IOException; }
+
+    static Pixels unchecked(RawCall call) {
+        try {
+            return call.get();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 }
