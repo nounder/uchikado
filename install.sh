@@ -71,9 +71,7 @@ allow() {   # allow "what it is for" shell command...
 run_adb shell cmd package set-home-activity app.uchikado/.Launcher >/dev/null 2>&1 ||
   run_adb shell cmd role add-role-holder android.app.role.HOME app.uchikado >/dev/null 2>&1 ||
   echo "note: set Uchikado as Default Home app on the phone (Settings > Apps > Default apps > Home app)"
-# the edge handle: "Display over other apps", and Android's recent apps list, which only adb can allow
-allow "the edge handle: Settings > Apps > Special access > Display over other apps > Uchikado" \
-  appops set app.uchikado SYSTEM_ALERT_WINDOW allow
+# Android's recent apps list, which only adb can allow
 allow "recent apps in the picker: Settings > Apps > Special access > Usage access > Uchikado" \
   appops set app.uchikado GET_USAGE_STATS allow
 allow "recent apps in the picker (adb only)" pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS

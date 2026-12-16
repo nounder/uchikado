@@ -5,7 +5,6 @@ import android.accessibilityservice.GestureDescription;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
-import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -25,7 +24,6 @@ import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -49,6 +47,9 @@ import java.util.function.Consumer;
 
 /** Home detects swipes directly. Over other apps a transparent input window detects the same gesture.
  * The picker itself exists only during a swipe and its dismissal.
+ * Both are accessibility overlays, windows of the Back service: Android posts no "displaying over other apps"
+ * notification for those, and they need no permission of their own. They lie above the keyboard, the system bars,
+ * the notification shade and the lock screen.
  * One per process (Back.edge), on the application's context: the handle stays over other apps when Android destroys
  * the stopped launcher activity, which attaches itself here while it exists. */
 class Edge {
@@ -66,6 +67,7 @@ class Edge {
     int iconSize, slop;
     Context c;                   // window context for our overlay windows: they live on when the launcher is behind
     WindowManager wm;
+    Back owner;                  // the service c is from: its windows go with it, and the next one has another token
     int displayId = Display.INVALID_DISPLAY;   // the screen c and wm are for
     boolean onHome, enabled;
     final Swipe homeSwipe = new Swipe();
@@ -144,7 +146,9 @@ class Edge {
     }
 
     // The overlay can move to another screen while the launcher's activity is stopped.
-    int dp(float value) { return Math.round(value * c.getResources().getDisplayMetrics().density); }
+    int dp(float value) {   // c goes with the service: a window on its way out may still ask
+        return Math.round(value * (c != null ? c : app).getResources().getDisplayMetrics().density);
+    }
 
     boolean wanted() { return prefs.getBoolean("edge", true); }
 
@@ -155,14 +159,15 @@ class Edge {
     }
 
     void update() {
-        enabled = wanted() && Back.on != null && Settings.canDrawOverlays(app);
+        Back service = Back.on;
+        enabled = wanted() && service != null;
         if (!enabled) {
             remove();
             return;
         }
         Display target = target();
-        if (c != null && target != null && target.getDisplayId() != displayId) {
-            removeWindows();   // on the old screen, through its window manager
+        if (c != null && (service != owner || (target != null && target.getDisplayId() != displayId))) {
+            removeWindows();   // on the old screen or of the last service, through its window manager
             c = null;
             wm = null;
         }
@@ -171,9 +176,11 @@ class Edge {
                 remove();
                 return;
             }
-            c = app.createWindowContext(target, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+            // Only the service's own context carries the token Android wants on an accessibility overlay.
+            c = service.createWindowContext(target, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null);
             wm = c.getSystemService(WindowManager.class);
             displayId = target.getDisplayId();
+            owner = service;
         }
         if (onHome) {
             removeHandle();
@@ -223,6 +230,11 @@ class Edge {
     void remove() {
         enabled = false;
         removeWindows();
+        if (Back.on != owner) {   // the service is gone: so are its context and window token
+            c = null;
+            wm = null;
+            owner = null;
+        }
         updateHomeEdge();
     }
 
@@ -234,14 +246,8 @@ class Edge {
     void toggle() {
         boolean on = !enabled;
         prefs.edit().putBoolean("edge", on).apply();
-        if (on && !Settings.canDrawOverlays(app)) settings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
-        else if (on && Back.on == null) start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        if (on && Back.on == null) start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         update();
-    }
-
-    void settings(String action) {   // this app's page of a permission screen, or the whole list
-        Intent i = new Intent(action, Uri.parse("package:" + app.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try { start(i); } catch (ActivityNotFoundException e) { start(i.setData(null)); }
     }
 
     /** Back in the app on screen, through our accessibility service. Off: Settings → Accessibility, to turn it on. */
@@ -457,7 +463,7 @@ class Edge {
             fingerY = y;
             indicator = new Indicator();
             // The original window owns the swipe. Keep focus with the app and absorb any extra touches here.
-            lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
             lp.flags |= WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                     | WindowManager.LayoutParams.FLAG_BLUR_BEHIND | WindowManager.LayoutParams.FLAG_DIM_BEHIND;
@@ -885,16 +891,21 @@ class Edge {
         return consumed;
     }
 
-    /** Only needed over other apps. Short taps go to the app underneath. */
+    /** Only needed over other apps. Short taps go to the app underneath. It ends above the keyboard: a held or
+     * swiped key cannot be passed on, only a tap. Android tells a window above the keyboard nothing of it, so the
+     * handle asks: after any touch on the screen, which is what opens and closes a keyboard, and as it is touched. */
     class Handle extends View {
         static final int WIDTH = 22;
         final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(dp(WIDTH), WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                 PixelFormat.TRANSLUCENT);
         final WindowManager wm = Edge.this.wm;   // its own screen's
         final Swipe swipe = new Swipe();
+        final Runnable fit = this::fitKeyboard;
         Tap pending;
+        boolean onKeys;   // this touch began on a key, before the handle made room: a tap at most
 
         Handle() {
             super(Edge.this.c);
@@ -907,6 +918,35 @@ class Edge {
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             reserveEdge();
+            fitSoon();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(fit);
+            super.onDetachedFromWindow();
+        }
+
+        /** How much of the bottom of the screen the keyboard covers. */
+        int keyboard(WindowMetrics m) {
+            WindowInsets in = m.getWindowInsets();
+            return in.isVisible(WindowInsets.Type.ime()) ? in.getInsets(WindowInsets.Type.ime()).bottom : 0;
+        }
+
+        void fitKeyboard() {
+            if (handle != this || !isAttachedToWindow() || pending != null || swipe.tracking || picker != null) return;
+            WindowMetrics m = wm.getCurrentWindowMetrics();
+            int keys = keyboard(m);
+            int height = keys == 0 ? WindowManager.LayoutParams.MATCH_PARENT : Math.max(1, m.getBounds().height() - keys);
+            if (lp.height == height) return;
+            lp.height = height;
+            wm.updateViewLayout(this, lp);
+        }
+
+        /** Once a touch has had time to open or close the keyboard, and again for a slow one. */
+        void fitSoon() {
+            removeCallbacks(fit);
+            postDelayed(fit, 300);
+            postDelayed(fit, 1200);
         }
 
         void reserveEdge() {
@@ -927,6 +967,7 @@ class Edge {
                 wm.updateViewLayout(this, lp);
             }
             reserveEdge();
+            fitSoon();
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -965,6 +1006,7 @@ class Edge {
                     lp.alpha = 1;
                     wm.updateViewLayout(Handle.this, lp);
                     reserveEdge();
+                    fitSoon();
                 }
             }
         }
@@ -987,7 +1029,24 @@ class Edge {
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
-            if (pending == null && handle == this) swipe.touch(e);
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_OUTSIDE) {   // a touch anywhere else on the screen
+                fitSoon();
+                return true;
+            }
+            if (pending != null || handle != this) return true;
+            if (action == MotionEvent.ACTION_DOWN) {
+                WindowMetrics m = wm.getCurrentWindowMetrics();
+                int keys = keyboard(m);
+                onKeys = keys > 0 && e.getRawY() >= m.getBounds().bottom - keys;
+            }
+            if (onKeys && action == MotionEvent.ACTION_MOVE) return true;   // no picker over the keys
+            swipe.touch(e);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                removeCallbacks(fit);
+                post(fit);   // at once if it was a key: a forwarded tap fits when it is done
+                postDelayed(fit, 1200);
+            }
             return true;
         }
     }

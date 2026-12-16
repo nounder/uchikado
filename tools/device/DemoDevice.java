@@ -265,8 +265,7 @@ public final class DemoDevice extends Instrumentation {
         if (!prefs().contains("name=\"slots\""))
             throw new IllegalStateException("could not write the home screen of app.uchikado (is build/uchikado.apk"
                     + " installed, and debuggable?): " + seeding.trim());
-        sh("appops set app.uchikado SYSTEM_ALERT_WINDOW allow\n"       // "Display over other apps"
-                + "appops set app.uchikado GET_USAGE_STATS allow\n"    // Android's recent apps: the next three
+        sh("appops set app.uchikado GET_USAGE_STATS allow\n"           // Android's recent apps: all three
                 + "pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS\n"
                 + "pm grant app.uchikado android.permission.DUMP");
         enableBack();                                                  // Back, Home and edge taps
@@ -831,13 +830,12 @@ public final class DemoDevice extends Instrumentation {
      * Slid in at y 1046, the picker keeps a row free there, 931-1161. Above it, at the edge, a column of recent apps
      * not on the home screen. The newest, Files, is at 985,857. Both groups use 147 px cells. Below the row, Calendar
      * is at 544,1235, even as its preview floats. In the row, Back past 42 px (16 dp), Home left of 481.
-     * (Files hides other apps' overlays, as Settings does: no handle over it.)
      */
     void edgeScenes() {
         for (String app : List.of("com.google.android.calendar/com.android.calendar.AllInOneActivity",
                 "com.google.android.documentsui/com.android.documentsui.LauncherActivity", CLOCK))
             sh("am start -W -n " + app);
-        untilShown("deskclock");                           // let Files finish hiding its window and restore overlays
+        untilShown("deskclock");                           // started last: in front, with Files and Calendar recent
         upperPull = pullAtHeight(314, "edge-top-rim");
         middlePull = pullAtHeight(1046, null);
         lowerPull = pullAtHeight(1778, "edge-bottom-rim");
@@ -911,7 +909,7 @@ public final class DemoDevice extends Instrumentation {
         up(985, 857);                                      // release on Files
         untilShown("documentsui");
         switched = focus();
-        clock();                                           // Clock again (no handle over Files)
+        clock();                                           // Clock again
         hold(1060, 1046);
         pause(400);
         heldStill = pickerWindow();

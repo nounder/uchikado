@@ -5,9 +5,8 @@
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <!-- lets "Uninstall" open the system uninstall dialog -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-    <!-- the edge handle: drawn over other apps ("Display over other apps"); Android's recent apps, read from the
-         activity manager's dump, which needs both of the next two (granted by adb: install.sh) -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- the edge picker: Android's recent apps, read from the activity manager's dump, which needs both of the
+         next two (granted by adb: install.sh) -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <uses-permission android:name="android.permission.DUMP" />
     <!-- a swipe down on the home screen opens the notifications -->
@@ -32,7 +31,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <!-- Back, Home and single taps under the handle. No events, screenshots or window content. -->
+        <!-- Back, Home and single taps under the handle, and the windows of the handle and the picker: accessibility
+             overlays, so Android posts no "displaying over other apps" notification. No events, screenshots or
+             window content. -->
         <service android:name=".Back" android:exported="true" android:label="Uchikado back"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

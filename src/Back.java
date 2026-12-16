@@ -7,7 +7,8 @@ import android.content.Intent;
 import android.graphics.Path;
 import android.view.accessibility.AccessibilityEvent;
 
-/** Back, Home and short taps under the handle. No accessibility events or screen content. */
+/** Back, Home and short taps under the handle, and the owner of Edge's windows. No accessibility events or screen
+ * content. */
 public class Back extends AccessibilityService {
     static Back on;   // connected: turned on in Settings
     static Edge edge;   // one per process: works even before Launcher opens

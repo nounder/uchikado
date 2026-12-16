@@ -23,7 +23,7 @@ Android needs the original swipe to animate another app. The *Uchikado back* acc
 
 Home detects swipes directly, with no separate window along the edge. Over other apps, a transparent 22 dp touch area detects swipes. For short taps there, the accessibility service asks Android to repeat the tap once at the same position. This adds a small delay and some apps may ignore the tap. Disabling the service turns off edge swipes.
 
-The picker needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Android reserves its system bars, and apps like Settings and Files can hide overlays.
+To read recent apps, the picker needs two permissions only adb can grant. `install.sh` grants those and enables the Back service. The handle and the picker are that service's windows: they lie over the system bars too, apps like Settings and Files cannot hide them, and the handle ends above the keyboard.
 
 Uchikado requests visibility of all installed packages so it can load widgets from apps without a launcher icon, including the system Battery widget.
 
