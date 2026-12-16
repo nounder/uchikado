@@ -274,11 +274,8 @@ public class Launcher extends Activity {
         la.registerCallback(appsChanged);
     }
 
-    @SuppressWarnings("deprecation")   // Android 15 is always edge to edge and ignores these; 13 and 14 need them
+    /** Always edge to edge: without the scrim Android puts behind three-button navigation. */
     static void edgeToEdge(Window w) {
-        w.setDecorFitsSystemWindows(false);
-        w.setStatusBarColor(0);
-        w.setNavigationBarColor(0);
         w.setNavigationBarContrastEnforced(false);
     }
 

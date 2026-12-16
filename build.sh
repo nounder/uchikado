@@ -25,10 +25,10 @@ $T/aapt2 link ${DEBUGGABLE:+--debug-mode} --manifest AndroidManifest.xml -I $T/a
 [ "${SKIP_TESTS:-}" = 1 ] || "$J/bin/java" -ea -cp "build/classes:build/tools" Test
 # 5. .class -> classes.dex, added to the APK. A debuggable build is never shrunk
 if [ "${RELEASE:-}" = 1 ] && [ -z "${DEBUGGABLE:-}" ]; then
-  "$J/bin/java" -cp $T/r8.jar com.android.tools.r8.R8 --release --min-api 33 --lib $T/android.jar \
+  "$J/bin/java" -cp $T/r8.jar com.android.tools.r8.R8 --release --min-api 36 --lib $T/android.jar \
     --pg-conf proguard.pro --output build $(find build/classes -name '*.class')
 else
-  "$J/bin/java" -cp $T/r8.jar com.android.tools.r8.D8 --release --min-api 33 --lib $T/android.jar \
+  "$J/bin/java" -cp $T/r8.jar com.android.tools.r8.D8 --release --min-api 36 --lib $T/android.jar \
     --output build $(find build/classes -name '*.class')
 fi
 (cd build && zip -q app.apk classes.dex)

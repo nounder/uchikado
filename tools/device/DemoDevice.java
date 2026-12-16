@@ -3,10 +3,21 @@ package app.uchikado.demo;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.PendingIntent;
+import android.content.Intent;
 import android.app.UiAutomation;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.Shader;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -267,7 +278,8 @@ public final class DemoDevice extends Instrumentation {
                     + " installed, and debuggable?): " + seeding.trim());
         sh("appops set app.uchikado GET_USAGE_STATS allow\n"           // Android's recent apps: all three
                 + "pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS\n"
-                + "pm grant app.uchikado android.permission.DUMP");
+                + "pm grant app.uchikado android.permission.DUMP\n"
+                + "cmd notification allow_listener app.uchikado/app.uchikado.Media");   // what plays
         enableBack();                                                  // Back, Home and edge taps
         sh("cmd package set-home-activity app.uchikado/.Launcher\nlogcat -c");
         sh("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
@@ -643,6 +655,8 @@ public final class DemoDevice extends Instrumentation {
     List<String> beforeDrop, afterDrop;
     int shortSwipes;
     boolean edgeTicks, nativeTicks, serviceToggles, survivesDestruction, survivesProcessKill;
+    String mediaPicker = "", mediaPaused = "", mediaOpened = "";
+    final StringBuffer pressed = new StringBuffer();   // what the song's session was asked to do, in order
     String pngErrors = "";
 
     /** Starts at the last pixel, or 54 px in after a long hold (no picture then). Returns the picker's window. */
@@ -1033,6 +1047,89 @@ public final class DemoDevice extends Instrumentation {
         edgeApp = focus();
     }
 
+    /** The song's state, as a music app reports it: it can pause or play, and skip either way. */
+    static PlaybackState songState(int state) {
+        return new PlaybackState.Builder().setState(state, 42_000, state == PlaybackState.STATE_PLAYING ? 1 : 0)
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
+                        | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                .build();
+    }
+
+    /** The song's cover: a sunset over the sea, as an album might have. */
+    static Bitmap cover() {
+        Bitmap b = Bitmap.createBitmap(512, 384, Bitmap.Config.ARGB_8888);   // not square: the picker cuts it
+        Canvas c = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new LinearGradient(0, 0, 0, 240, 0xFF2B2E83, 0xFFF59E6B, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, 512, 240, p);
+        p.setShader(null);
+        p.setColor(0xFFFFD27A);
+        c.drawCircle(256, 240, 70, p);
+        p.setShader(new LinearGradient(0, 240, 0, 384, 0xFF1F4F8F, 0xFF0B1E3A, Shader.TileMode.CLAMP));
+        c.drawRect(0, 240, 512, 384, p);
+        return b;
+    }
+
+    /** A song plays: a media session of the runner's own. Edge swipes over Clock pause it and skip to the next. */
+    void mediaScenes() {
+        MediaSession song = new MediaSession(getContext(), "demo song");
+        try {
+            song.setCallback(new MediaSession.Callback() {
+                @Override public void onPlay() {
+                    pressed.append("play ");
+                    song.setPlaybackState(songState(PlaybackState.STATE_PLAYING));
+                }
+                @Override public void onPause() {
+                    pressed.append("pause ");
+                    song.setPlaybackState(songState(PlaybackState.STATE_PAUSED));
+                }
+                @Override public void onSkipToNext() { pressed.append("next "); }
+                @Override public void onSkipToPrevious() { pressed.append("previous "); }
+            }, new Handler(Looper.getMainLooper()));
+            song.setMetadata(new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, "Gymnopédie No. 1")
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, "Erik Satie")
+                    .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover()).build());
+            song.setPlaybackState(songState(PlaybackState.STATE_PLAYING));
+            // The player's own screen: Files stands in for it (Calendar would ask to sign in first)
+            Intent player = new Intent().setClassName("com.google.android.documentsui",
+                    "com.android.documentsui.LauncherActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            song.setSessionActivity(PendingIntent.getActivity(getContext(), 0, player, PendingIntent.FLAG_IMMUTABLE));
+            song.setActive(true);
+            clock();
+            down(2190, 900);                               // in from the edge, up and left of the card
+            movePath(2150, 900, 2050, 885, 1900, 800, 1650, 712);
+            pause(400);
+            shot("edge-media");
+            mediaPicker = pickerWindow();
+            movePath(1966, 712, 1820, 712);                // over next to play/pause
+            pause(400);
+            shot("edge-media-press");
+            up(1820, 712);
+            until(3000, () -> pressed.indexOf("pause") >= 0);
+            pause(400);
+            down(2190, 900);                               // again, now paused
+            movePath(2150, 900, 2050, 885, 1900, 800, 1650, 712);
+            pause(400);
+            shot("edge-media-paused");
+            mediaPaused = pickerWindow();
+            movePath(1966, 712);                           // to next
+            pause(300);
+            up(1966, 712);
+            until(3000, () -> pressed.indexOf("next") >= 0);
+            pause(400);
+            down(2190, 900);                               // again, to the cover: the player
+            movePath(2150, 900, 2050, 885, 1900, 800, 1650, 712, 1893, 580);
+            pause(400);
+            shot("edge-media-open");
+            up(1893, 580);
+            untilShown("documentsui");
+            mediaOpened = focus();
+        } finally {
+            song.release();
+        }
+    }
+
     /** A swipe in from the right edge over Clock, ended without Back or a switch. Returns the picker's window. */
     String pullOverClock() {
         down(2160, 644);
@@ -1218,6 +1315,15 @@ public final class DemoDevice extends Instrumentation {
         check("Edge swipe: a long pull straight in is home", () ->
                 logLines.contains("edge: home") && has(homed, "uchikado.Launcher"));
         check("Sliding up and releasing on a recent app switches to it", () -> has(switched, "documentsui"));
+        check("Edge swipe: the media card shows the cover, pauses the song, skips to the next and opens the player",
+                () ->
+                has(mediaPicker, "uchikado picker") && has(mediaPaused, "uchikado picker")
+                        && pressed.toString().equals("pause next ")
+                        && logLines.stream().anyMatch(l -> l.endsWith("media playing in app.uchikado.demo with its cover"))
+                        && logLines.contains("edge: media pause in app.uchikado.demo")
+                        && logLines.stream().anyMatch(l -> l.endsWith("media paused in app.uchikado.demo with its cover"))
+                        && logLines.contains("edge: media next in app.uchikado.demo")
+                        && logLines.contains("edge: media open in app.uchikado.demo") && has(mediaOpened, "documentsui"));
         check("Edge swipe: Back works near the bottom of the screen", () ->
                 !bottomPicker.isEmpty() && !found(wentBack, "deskclock|uchikado picker"));
         check("After unfolding, Clock appears and opens at its new position", () ->
@@ -1313,7 +1419,11 @@ public final class DemoDevice extends Instrumentation {
                 + fig("edge-peek", "Short pull", "The picker starts to appear.")
                 + fig("edge-pull", "Pull inward", "The arrow stays at the starting height. Release for Back.")
                 + fig("edge-home", "Pull farther", "Release for Home.")
-                + fig("edge-back", "Near the bottom", "Pull left for Back.") + "</div>\n"
+                + fig("edge-back", "Near the bottom", "Pull left for Back.")
+                + fig("edge-media", "Media", "What plays, on its cover beside the recent apps.")
+                + fig("edge-media-press", "Pause", "The button lifts clear of the thumb.")
+                + fig("edge-media-paused", "Paused", "Released on pause. Next skips to the next song.")
+                + fig("edge-media-open", "The player", "Release on the cover to open the app.") + "</div>\n"
                 + "<pre>" + html(log) + "</pre>\n"
                 + (crash.isEmpty() ? "" : "<h2>Crash</h2><pre>" + html(crash) + "</pre>") + "\n"
                 + "</main></body></html>\n";
@@ -1342,6 +1452,7 @@ public final class DemoDevice extends Instrumentation {
             foldedScenes();
             edgeScenes();
             widgetScenes();
+            mediaScenes();
             Pattern shown = Pattern.compile("fold:|screen |swipe |notifications:|edge:");
             List<String> kept = new ArrayList<>();
             for (String line : lines(uchikadoLog()))

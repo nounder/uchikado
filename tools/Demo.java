@@ -353,7 +353,7 @@ public final class Demo {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("AndroidManifest.xml"), """
                 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.demo">
-                  <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36"/>
+                  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
                   <application android:label="Demo App" android:icon="@android:drawable/sym_def_app_icon" android:hasCode="false">
                     <activity android:name="android.app.Activity" android:exported="true">
                       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
@@ -378,7 +378,7 @@ public final class Demo {
         run(MUST, 120, T.resolve("aapt2").toString(), "link", "--debug-mode", "--manifest",
                 ROOT.resolve("tools/device/AndroidManifest.xml").toString(), "-I", android, "-o", unsigned);
         List<String> d8 = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-cp", T.resolve("r8.jar").toString(), "com.android.tools.r8.D8", "--release", "--min-api", "33",
+                "-cp", T.resolve("r8.jar").toString(), "com.android.tools.r8.D8", "--release", "--min-api", "36",
                 "--lib", android, "--output", dir.toString()));
         try (Stream<Path> all = Files.walk(classes)) {
             all.filter(f -> f.toString().endsWith(".class")).sorted().forEach(f -> d8.add(f.toString()));

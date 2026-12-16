@@ -10,11 +10,16 @@ import java.util.Set;
 
 /**
  * The edge picker's arithmetic, free of Android so it runs on a plain JVM (tools/Test.java): reading the recent
- * apps out of `dumpsys activity recents`, and where the picker puts its icons.
+ * apps out of `dumpsys activity recents`, and where the picker puts its icons and the media card.
  */
 public final class EdgeModel {
     /** Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS. */
     public static final int FLAG_EXCLUDE_FROM_RECENTS = 0x00800000;
+    /** What a slot holds: a recent app, an app of the first home page, or a media button. */
+    public static final int RECENT = 0, HOME = 1, MEDIA = 2;
+    /** The media card's buttons, left to right, and the rest of it: a slot's sourceIndex. The buttons' bits are
+     * planLayout's mediaButtons. */
+    public static final int PLAY_PAUSE = 0, NEXT = 1, OPEN = 2;
 
     /** componentName as dumped: "package/.ShortClass" or "package/full.Class", or the package alone. */
     public record RecentComponent(String packageName, String componentName) {
@@ -27,11 +32,18 @@ public final class EdgeModel {
         }
     }
 
-    /** One icon: sourceIndex is into the recent keys if isRecent, else a home slot. x, y is its centre. */
-    public record PickerSlot(int sourceIndex, boolean isRecent, float x, float y, float pitch) {}
+    /** One icon. sourceIndex: into the recent keys, a home slot or a media button, by kind. x, y is its centre. */
+    public record PickerSlot(int sourceIndex, int kind, float x, float y, float pitch) {
+        public boolean isRecent() { return kind == RECENT; }
+    }
 
+    /** media*: the 2×2 cells of the media card, its buttons in the bottom two. All 0 without one. Its slots: the
+     * buttons, then OPEN over the whole card, so that the buttons are hit first. */
     public record PickerPlan(float cx, float cy, float top, float left, float size, float pitch, boolean homeFits,
-            float glowTo, List<PickerSlot> slots) {}
+            float glowTo, List<PickerSlot> slots, float mediaLeft, float mediaTop, float mediaRight,
+            float mediaBottom) {
+        public boolean hasMedia() { return mediaRight > mediaLeft; }
+    }
 
     private EdgeModel() { }
 
@@ -109,21 +121,32 @@ public final class EdgeModel {
         return 0;
     }
 
-    /**
-     * Where the picker's icons rest, in screen pixels. Recent apps go up from the navigation row, at the right
-     * edge, skipping those already on the first home page, until the top is reached. Below the row: the first home
-     * page, only the rows and columns from its first app to its last, shrunk to fit; left out if that makes the
-     * icons too small.
-     *
-     * bounds: the picker's window. bar: the system bar and cutout insets. anchorY: where the thumb came in.
-     * row: half the height of the navigation row. cell: the full-size pitch. margin8, minPitch30, glowPad200: 8, 30
-     * and 200 dp in pixels. homeOccupiedPage0: whether each slot of the first home page has an app.
-     * homeKeysPage0: every key on that page, widgets too.
-     */
+    /** planLayout without media. */
     public static PickerPlan planLayout(int boundsLeft, int boundsTop, int boundsRight, int boundsBottom,
             int barLeft, int barTop, int barRight, int barBottom, float anchorY, float row, float cell,
             float margin8, float minPitch30, float glowPad200, boolean[] homeOccupiedPage0, String[] homeKeysPage0,
             List<String> recentKeys) {
+        return planLayout(boundsLeft, boundsTop, boundsRight, boundsBottom, barLeft, barTop, barRight, barBottom,
+                anchorY, row, cell, margin8, minPitch30, glowPad200, homeOccupiedPage0, homeKeysPage0, recentKeys, 0);
+    }
+
+    /**
+     * Where the picker's icons rest, in screen pixels. Recent apps go up from the navigation row, at the right
+     * edge, skipping those already on the first home page, until the top is reached. Below the row: the first home
+     * page, only the rows and columns from its first app to its last, shrunk to fit; left out if that makes the
+     * icons too small. The media card takes 2×2 cells above the row, beside the recents, its buttons level with the
+     * first recent app; left out if it would reach the top.
+     *
+     * bounds: the picker's window. bar: the system bar and cutout insets. anchorY: where the thumb came in.
+     * row: half the height of the navigation row. cell: the full-size pitch. margin8, minPitch30, glowPad200: 8, 30
+     * and 200 dp in pixels. homeOccupiedPage0: whether each slot of the first home page has an app.
+     * homeKeysPage0: every key on that page, widgets too. mediaButtons: the bits 1 << PLAY_PAUSE and NEXT of the
+     * card's buttons, 0 for no card.
+     */
+    public static PickerPlan planLayout(int boundsLeft, int boundsTop, int boundsRight, int boundsBottom,
+            int barLeft, int barTop, int barRight, int barBottom, float anchorY, float row, float cell,
+            float margin8, float minPitch30, float glowPad200, boolean[] homeOccupiedPage0, String[] homeKeysPage0,
+            List<String> recentKeys, int mediaButtons) {
         final int cols = HomeModel.COLS, per = HomeModel.PER;
         float cy = anchorY;
         float top = boundsTop + barTop + margin8;
@@ -152,17 +175,32 @@ public final class EdgeModel {
         if (recentKeys != null) for (int i = 0; i < recentKeys.size(); i++) {
             if (iy - cell / 2 < top) break;
             if (first.contains(recentKeys.get(i))) continue;
-            slots.add(new PickerSlot(i, true, cx, iy, cell));
+            slots.add(new PickerSlot(i, RECENT, cx, iy, cell));
             iy -= cell;
         }
         if (fits) for (int s = 0; s < count; s++) {
-            if (homeOccupiedPage0[s]) slots.add(new PickerSlot(s, false, cx - (c1 - s % cols) * pitch,
+            if (homeOccupiedPage0[s]) slots.add(new PickerSlot(s, HOME, cx - (c1 - s % cols) * pitch,
                     cy + row + (s / cols - r0 + .5f) * pitch, pitch));
+        }
+        // Over the second and third home columns from the right, beside the recents.
+        float mediaLeft = 0, mediaTop = 0, mediaRight = 0, mediaBottom = 0;
+        float mp = Math.min(cell, (cx - cell / 2 - left) / 2);
+        if (mediaButtons != 0 && mp >= minPitch30 && cy - row - 2 * mp >= top) {
+            mediaRight = cx - cell / 2;
+            mediaLeft = mediaRight - 2 * mp;
+            mediaBottom = cy - row;
+            mediaTop = mediaBottom - 2 * mp;
+            for (int b = PLAY_PAUSE; b <= NEXT; b++)
+                if ((mediaButtons & 1 << b) != 0)
+                    slots.add(new PickerSlot(b, MEDIA, mediaLeft + (b + .5f) * mp, mediaBottom - mp / 2, mp));
+            slots.add(new PickerSlot(OPEN, MEDIA, mediaLeft + mp, mediaTop + mp, 2 * mp));
         }
         // Keep the tint strongest behind the picker icons.
         float gridLeft = fits && r1 >= 0 ? cx - (c1 - c0 + .5f) * pitch : cx;
-        float glowTo = Math.max(boundsLeft, Math.min(gridLeft, cx - cell) - glowPad200);
-        return new PickerPlan(cx, cy, top, left, size, pitch, fits, glowTo, Collections.unmodifiableList(slots));
+        float cardLeft = mediaRight > mediaLeft ? mediaLeft : cx;
+        float glowTo = Math.max(boundsLeft, Math.min(Math.min(gridLeft, cardLeft), cx - cell) - glowPad200);
+        return new PickerPlan(cx, cy, top, left, size, pitch, fits, glowTo, Collections.unmodifiableList(slots),
+                mediaLeft, mediaTop, mediaRight, mediaBottom);
     }
 
     /** The index of the slot under the finger, -1 if none. */

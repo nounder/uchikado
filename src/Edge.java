@@ -5,29 +5,36 @@ import android.accessibilityservice.GestureDescription;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.app.ActivityOptions;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.LauncherApps;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
-import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextPaint;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.*;
@@ -74,8 +81,9 @@ class Edge {
     Handle handle;   // input only, while another app is in front
     Picker picker, closing;      // the current picker and any unfinished dismissal
     final ExecutorService reader = Launcher.worker("uchikado-recents");
-    Future<List<Launcher.App>> fetching;        // the recent apps being read, or read and not yet shown
+    Future<Seen> fetching;                      // the recent apps and media being read, or read and not yet shown
     List<Launcher.App> recents = List.of();     // as last read. Null: not allowed
+    Media.Playing playing;                      // as last read. Null: nothing playing, or not allowed
     // Without an activity nobody else hears of installed and removed apps.
     final LauncherApps.Callback appsChanged = new Launcher.AppsChanged(this::reloadApps);
 
@@ -310,15 +318,22 @@ class Edge {
         return new ArrayList<>(out);
     }
 
-    /** Start reading the recent apps as the finger lands, so they are there when it has moved. */
+    /** What the reader found. recent: null if not allowed. playing: null if nothing plays, or not allowed. */
+    record Seen(List<Launcher.App> recent, Media.Playing playing) {}
+
+    /** Start reading the recent apps and media as the finger lands, so they are there when it has moved. */
     void prefetch() {
         if (!enabled || (fetching != null && !fetching.isDone())) return;
         List<Launcher.App> catalog = sorted;
-        fetching = reader.submit(() -> recent(catalog));
+        fetching = reader.submit(() -> new Seen(recent(catalog), Media.now(app)));
     }
 
-    void logRecents() {
-        Log.i("uchikado", "edge: " + (recents == null ? "no recent apps: no DUMP permission" : recents.size() + " recent app(s)"));
+    void read(Seen seen) {
+        recents = seen.recent();
+        playing = seen.playing();
+        Log.i("uchikado", "edge: " + (recents == null ? "no recent apps: no DUMP permission" : recents.size() + " recent app(s)")
+                + (playing == null ? "" : ", media " + (playing.playing() ? "playing" : "paused") + " in "
+                        + playing.controller().getPackageName() + (playing.art() != null ? " with its cover" : "")));
     }
 
     /** Open only when the finger has moved beyond touch slop. */
@@ -326,19 +341,18 @@ class Edge {
         if (picker != null || !enabled) return;
         if (closing != null) closing.fade.end();
         if (fetching == null) prefetch();
-        Future<List<Launcher.App>> reading = fetching;
+        Future<Seen> reading = fetching;
         boolean late = false;
         try {
             // Normally long done. A busy phone gets the last list now, and the new one as soon as it is read.
-            recents = reading.get(40, TimeUnit.MILLISECONDS);
+            read(reading.get(40, TimeUnit.MILLISECONDS));
             fetching = null;
         } catch (TimeoutException e) {
             late = true;
         } catch (InterruptedException | ExecutionException | CancellationException e) {
             fetching = null;   // keep the last list
         }
-        if (!late) logRecents();
-        Picker p = new Picker(recents, x, y);
+        Picker p = new Picker(recents, playing, x, y);
         try {
             wm.addView(p, p.lp);
             picker = p;
@@ -350,17 +364,16 @@ class Edge {
         if (late) reader.execute(() -> app.getMainExecutor().execute(() -> arrived(reading)));
     }
 
-    /** The recent apps came after the picker opened. */
-    void arrived(Future<List<Launcher.App>> reading) {
+    /** The recent apps and media came after the picker opened. */
+    void arrived(Future<Seen> reading) {
         if (fetching != reading) return;   // a later swipe has shown them already
         fetching = null;
         try {
-            recents = reading.get();
+            read(reading.get());
         } catch (InterruptedException | ExecutionException | CancellationException e) {
             return;
         }
-        logRecents();
-        if (picker != null) picker.arrived(recents);
+        if (picker != null) picker.arrived(recents, playing);
     }
 
     void close(boolean animate) {
@@ -382,12 +395,16 @@ class Edge {
         }
     }
 
-    /** A fixed grid. Only the app under the finger lifts out of its cell. */
+    /** A fixed grid, and the media card. Only the app or media button under the finger lifts out of its place. */
     class Picker extends View {
         final WindowManager.LayoutParams lp;
         final WindowManager wm = Edge.this.wm;   // its own screen's, even once the overlay has moved to another
         List<Launcher.App> recent;         // null without permission
+        Media.Playing playing;             // null: no media card
         EdgeModel.PickerPlan plan;         // where the items rest: one item per slot
+        final RectF card = new RectF();    // the media card as drawn, inside its 2×2 cells
+        String title = "", artist = "";    // cut to fit on it
+        float cardOpacity = 1;
         final float rightInset, heightFraction;
         Rect bounds;
         Insets bars;
@@ -396,7 +413,14 @@ class Edge {
         boolean ignoreRelease;
         final List<Item> items = new ArrayList<>();
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG), glow = new Paint(), shadow = new Paint();
-        final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG), titleText = new TextPaint(Paint.ANTI_ALIAS_FLAG),
+                artistText = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        final int surface, ink;            // the Back arrow's and the media buttons' colours
+        // The card: its cover, or a plain fill without one, a shade over both for the title and buttons, and a rim.
+        final Paint cover = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG),
+                cardFill = new Paint(Paint.ANTI_ALIAS_FLAG), scrim = new Paint(Paint.ANTI_ALIAS_FLAG),
+                rim = new Paint(Paint.ANTI_ALIAS_FLAG), symbol = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float cardScale = 1;               // the card grows while selected, to open the player
         final int[] at = new int[2];
         BackGesture gesture;
         final Indicator indicator;
@@ -417,9 +441,12 @@ class Edge {
         };
 
         class Item {
-            final Launcher.App app;
+            final Launcher.App app;    // null on the media card
             final Drawable icon;
-            final float x, y, pitch;   // the hit target stays here throughout a slide
+            final int button;          // EdgeModel.PLAY_PAUSE, NEXT or OPEN (the card itself), on the media card
+            final Path glyph;          // a button's symbol, in a 36 unit square
+            final float x, y, pitch;   // where it rests. Its hit target stays in place throughout a slide
+            final float rest;          // its size there
             float drawX, drawY, lift, opacity = 1;
             float fromX, fromY, fromLift;
             long started;
@@ -427,6 +454,21 @@ class Edge {
             Item(Launcher.App app, float x, float y, float pitch) {
                 this.app = app;
                 icon = app.ownIcon(iconSize);   // its alpha changes here: not the drawable the home screen draws
+                button = -1;
+                glyph = null;
+                rest = size;
+                this.x = drawX = x;
+                this.y = drawY = y;
+                this.pitch = pitch;
+            }
+
+            /** A media button, or the card around them. The card never moves: it grows a little while selected. */
+            Item(int button, float x, float y, float pitch) {
+                app = null;
+                icon = null;
+                this.button = button;
+                glyph = button == EdgeModel.OPEN ? null : glyph(button, playing.playing());
+                rest = button == EdgeModel.OPEN ? 0 : dp(44);
                 this.x = drawX = x;
                 this.y = drawY = y;
                 this.pitch = pitch;
@@ -444,23 +486,31 @@ class Edge {
                 if (!selected && lift == 0) return false;
                 float remaining = Math.max(0, 1 - (now - started) / (selected ? 160f : 110f));
                 float k = remaining * remaining * remaining;
-                float targetX = selected ? Math.max(left + liftedSize / 2, fingerX - hoverOffset) : x;
-                float targetY = selected ? Math.max(top + liftedSize / 2, fingerY - hoverOffset) : y;
+                boolean follow = selected && button != EdgeModel.OPEN;
+                float targetX = follow ? Math.max(left + liftedSize / 2, fingerX - hoverOffset) : x;
+                float targetY = follow ? Math.max(top + liftedSize / 2, fingerY - hoverOffset) : y;
                 drawX = targetX + (fromX - targetX) * k;
                 drawY = targetY + (fromY - targetY) * k;
                 lift = selected ? 1 - (1 - fromLift) * k : fromLift * k;
                 return remaining > 0;
             }
 
-            float diameter() { return size + (liftedSize - size) * lift; }
+            float diameter() { return button == EdgeModel.OPEN ? 0 : rest + (liftedSize - rest) * lift; }
         }
 
-        /** recent: null if not allowed. x, y: screen point where the thumb came in. */
-        Picker(List<Launcher.App> recent, float x, float y) {
+        /** recent: null if not allowed. playing: null if nothing plays. x, y: screen point where the thumb came in. */
+        Picker(List<Launcher.App> recent, Media.Playing playing, float x, float y) {
             super(c);
             this.recent = recent;
+            this.playing = playing;
             fingerX = x;
             fingerY = y;
+            Context c = getContext();
+            boolean night = getResources().getConfiguration().isNightModeActive();
+            surface = c.getColor(night ? android.R.color.system_secondary_container_dark
+                    : android.R.color.system_secondary_fixed_dim);
+            ink = c.getColor(night ? android.R.color.system_on_secondary_container_dark
+                    : android.R.color.system_on_secondary_fixed);
             indicator = new Indicator();
             // The original window owns the swipe. Keep focus with the app and absorb any extra touches here.
             lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -476,6 +526,12 @@ class Edge {
                     new float[]{0, .62f, 1}, Shader.TileMode.CLAMP));
             text.setColor(Color.WHITE);
             text.setTextAlign(Paint.Align.CENTER);
+            titleText.setColor(Color.WHITE);
+            titleText.setTypeface(Typeface.create(Typeface.DEFAULT, 500, false));
+            artistText.setColor(0xCCFFFFFF);
+            rim.setStyle(Paint.Style.STROKE);
+            rim.setColor(Color.WHITE);
+            symbol.setColor(Color.WHITE);
 
             // The first slide can arrive before Android lays out the new window.
             WindowMetrics m = wm.getCurrentWindowMetrics();
@@ -528,14 +584,20 @@ class Edge {
             homeAt = dp(192);
             liftedSize = dp(68);
             hoverOffset = dp(48);
-            text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, getResources().getDisplayMetrics()));
+            DisplayMetrics metrics = getResources().getDisplayMetrics();
+            text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, metrics));
+            titleText.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, metrics));
+            artistText.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12, metrics));
+            rim.setStrokeWidth(Math.max(1, density));
+            symbol.setShadowLayer(dp(4), 0, 0, Color.BLACK);   // opaque: it fades with the symbol
             x0 = bounds.right - rightInset;
             placeItems();
         }
 
-        /** The recent apps, read late on a busy phone. The swipe goes on as it is. */
-        void arrived(List<Launcher.App> recent) {
+        /** The recent apps and media, read late on a busy phone. The swipe goes on as it is. */
+        void arrived(List<Launcher.App> recent, Media.Playing playing) {
             this.recent = recent;
+            this.playing = playing;
             boolean lifted = lit >= 0;
             if (lifted) lit = -1;   // its item is gone
             placeItems();
@@ -562,16 +624,27 @@ class Edge {
             }
             plan = EdgeModel.planLayout(bounds.left, bounds.top, bounds.right, bounds.bottom,
                     bars.left, bars.top, bars.right, bars.bottom, anchorY(), row, cell, dp(8), dp(30), dp(200),
-                    occupied, keys, recentKeys);
+                    occupied, keys, recentKeys, playing == null ? 0 : playing.buttons());
             cx = plan.cx();
             cy = plan.cy();
             top = plan.top();
             left = plan.left();
             size = plan.size();
+            // The card's edges line up with the icons' in the columns below it.
+            float inset = (plan.mediaRight() - plan.mediaLeft()) / 2 * .09f;
+            if (plan.hasMedia()) card.set(plan.mediaLeft() + inset, plan.mediaTop() + inset, plan.mediaRight() - inset,
+                    plan.mediaBottom() - inset);
+            else card.setEmpty();
             items.clear();
-            for (EdgeModel.PickerSlot slot : plan.slots())
-                items.add(new Item(slot.isRecent() ? recent.get(slot.sourceIndex()) : apps.get(keys[slot.sourceIndex()]),
-                        slot.x(), slot.y(), slot.pitch()));
+            for (EdgeModel.PickerSlot slot : plan.slots()) {
+                int i = slot.sourceIndex();
+                items.add(switch (slot.kind()) {
+                    case EdgeModel.RECENT -> new Item(recent.get(i), slot.x(), slot.y(), slot.pitch());
+                    case EdgeModel.HOME -> new Item(apps.get(keys[i]), slot.x(), slot.y(), slot.pitch());
+                    default -> new Item(i, slot.x(), slot.y(), slot.pitch());
+                });
+            }
+            if (plan.hasMedia()) dressCard();
             // Keep the tint strongest behind the picker icons.
             float to = plan.glowTo();
             int[] colors = new int[12];
@@ -652,14 +725,14 @@ class Edge {
             if (source == null) return;   // neither on screen: nothing to tick through
             if (i >= 0) source.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             else if (i == BACK_LIT || i == HOME_LIT) {
-                source.performHapticFeedback(Build.VERSION.SDK_INT >= 34 ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
-                        : HapticFeedbackConstants.VIRTUAL_KEY);
-            } else if (previous == BACK_LIT && Build.VERSION.SDK_INT >= 34) {
+                source.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE);
+            } else if (previous == BACK_LIT) {
                 source.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE);
             }
         }
 
-        /** The finger let go: switch to the lit app, go back or home, or close. */
+        /** The finger let go: switch to the lit app, press the lit media button or open the player, go back or home,
+         * or close. */
         void release() {
             if (lit == BACK_LIT) {
                 close(true);
@@ -668,7 +741,12 @@ class Edge {
                 close(true);
                 goHome();
             } else if (lit < 0) close(true);
-            else {
+            else if (items.get(lit).app == null) {
+                int button = items.get(lit).button;
+                if (button == EdgeModel.OPEN) openPlayer();
+                else playing.press(button);
+                close(true);
+            } else {
                 Item t = items.get(lit);
                 Log.i("uchikado", "edge: switch to " + t.app.label);
                 getLocationOnScreen(at);
@@ -749,6 +827,7 @@ class Edge {
             Item active = lit >= 0 ? items.get(lit) : null;
             boolean easing = (lit == BACK_LIT || lit == HOME_LIT) && since < 300;
             if (active != null && picker == this) easing = active.move(now, true);
+            if (plan.hasMedia()) easing |= drawCard(cv, active, k);
             for (Item t : items) {
                 // The lifted icon is drawn once, last. Leave its original cell empty.
                 if (t == active) continue;
@@ -765,14 +844,17 @@ class Edge {
             }
             if (recent == null && gesture.state == BackGesture.State.HIDDEN) {
                 String label = "For recent apps, run install.sh";
-                float w = text.measureText(label) + dp(28), h = dp(36), y = cy - row - cell / 2;
+                float w = text.measureText(label) + dp(28), h = dp(36);
+                float y = plan.hasMedia() ? card.top - dp(8) - h / 2 : cy - row - cell / 2;
                 float x = Math.max(w / 2 + dp(8), cx + cell / 2 - w / 2);
                 paint.setColor((int) (.9f * shown * 255) << 24 | DARK);
                 cv.drawRoundRect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, h / 2, h / 2, paint);
                 text.setAlpha((int) (shown * 255));
                 cv.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text);
             }
-            if (active != null) {
+            if (active != null && active.button == EdgeModel.OPEN) {
+                // the card is drawn grown: nothing floats
+            } else if (active != null) {
                 float diameter = active.diameter();
                 cv.save();
                 cv.translate(active.drawX, active.drawY + diameter * .07f);
@@ -790,6 +872,20 @@ class Edge {
             int alpha = Math.round(shown * t.opacity * 255);
             if (alpha == 0) return;
             float s = t.diameter();
+            if (t.app == null) {   // on the media card: a white symbol, which grows with the card while it rests
+                if (t.glyph == null) return;   // the card itself: drawCard's
+                float grow = t.lift == 0 ? cardScale : 1;
+                float x = card.centerX() + (t.drawX - card.centerX()) * grow;
+                float y = card.centerY() + (t.drawY - card.centerY()) * grow;
+                s *= grow;
+                symbol.setAlpha(alpha);
+                cv.save();
+                cv.translate(x - s / 2, y - s / 2);
+                cv.scale(s / 36, s / 36);
+                cv.drawPath(t.glyph, symbol);
+                cv.restore();
+                return;
+            }
             t.icon.setAlpha(alpha);
             cv.save();
             cv.translate(t.drawX - s / 2, t.drawY - s / 2);
@@ -798,26 +894,77 @@ class Edge {
             cv.restore();
         }
 
+        /** The card's cover, cut to fill it, or a fill in the wallpaper's colours; its shade; its text, cut to fit. */
+        void dressCard() {
+            Bitmap art = playing.art();
+            if (art == null) cover.setShader(null);
+            else {
+                BitmapShader picture = new BitmapShader(art, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                float k = Math.max(card.width() / art.getWidth(), card.height() / art.getHeight());
+                Matrix fit = new Matrix();
+                fit.setScale(k, k);
+                fit.postTranslate(card.centerX() - art.getWidth() * k / 2, card.centerY() - art.getHeight() * k / 2);
+                picture.setLocalMatrix(fit);
+                cover.setShader(picture);
+            }
+            Context c = getContext();
+            cardFill.setShader(new LinearGradient(0, card.top, 0, card.bottom, c.getColor(android.R.color.system_accent1_600),
+                    c.getColor(android.R.color.system_accent1_900), Shader.TileMode.CLAMP));
+            scrim.setShader(new LinearGradient(0, card.top, 0, card.bottom, new int[] {0x99000000, 0, 0, 0x8C000000},
+                    new float[] {0, .5f, .55f, 1}, Shader.TileMode.CLAMP));
+            float width = card.width() - 2 * dp(12);
+            title = TextUtils.ellipsize(playing.title(), titleText, width, TextUtils.TruncateAt.END).toString();
+            artist = TextUtils.ellipsize(playing.artist(), artistText, width, TextUtils.TruncateAt.END).toString();
+        }
+
+        /** The media card under its buttons: dimmed while an app is lifted, grown while it is selected itself. True:
+         * still easing. */
+        boolean drawCard(Canvas cv, Item active, float k) {
+            float target = active != null && active.app != null ? .58f : 1;
+            cardOpacity += (target - cardOpacity) * k;
+            boolean easing = Math.abs(target - cardOpacity) >= .005f;
+            if (!easing) cardOpacity = target;
+            int alpha = Math.round(shown * cardOpacity * 255);
+            if (alpha == 0) return easing;
+            Item whole = items.get(items.size() - 1);   // OPEN comes last
+            float lift = whole.button == EdgeModel.OPEN ? whole.lift : 0;
+            cardScale = 1 + .06f * lift;
+            cv.save();
+            cv.scale(cardScale, cardScale, card.centerX(), card.centerY());
+            float r = dp(20);
+            Paint fill = cover.getShader() != null ? cover : cardFill;
+            fill.setAlpha(alpha);
+            cv.drawRoundRect(card, r, r, fill);
+            scrim.setAlpha(alpha);
+            cv.drawRoundRect(card, r, r, scrim);
+            rim.setAlpha(Math.round(alpha * (.14f + .5f * lift)));
+            float half = rim.getStrokeWidth() / 2;
+            cv.drawRoundRect(card.left + half, card.top + half, card.right - half, card.bottom - half, r - half, r - half,
+                    rim);
+            float x = card.left + dp(12), y = card.top + dp(11) - titleText.ascent();
+            titleText.setAlpha(alpha);
+            cv.drawText(title, x, y, titleText);
+            artistText.setAlpha(Math.round(alpha * .8f));
+            cv.drawText(artist, x, y + titleText.descent() - artistText.ascent() + dp(1), artistText);
+            cv.restore();
+            return easing;
+        }
+
+        /** The player's own screen, growing out of the card. */
+        void openPlayer() {
+            getLocationOnScreen(at);
+            ActivityOptions o = ActivityOptions.makeScaleUpAnimation(this, Math.round(card.left) - at[0],
+                    Math.round(card.top) - at[1], Math.round(card.width()), Math.round(card.height()));
+            // The app made the link, but it is opened from here: lend it our leave to start an activity.
+            o.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
+            playing.open(getContext(), la, o.toBundle());
+        }
+
         /** The indicator stretches in place at the right edge, level with the start of the swipe. */
         class Indicator {
             final Path path = new Path();
             final PathInterpolator stretch = new PathInterpolator(.19f, 1.27f, .71f, .86f);
             final PathInterpolator width = new PathInterpolator(.7f, -.24f, .48f, 1.21f);
-            final int surface, ink;
-
-            Indicator() {
-                Context c = getContext();
-                boolean night = getResources().getConfiguration().isNightModeActive();
-                if (Build.VERSION.SDK_INT >= 34) {
-                    surface = c.getColor(night ? android.R.color.system_secondary_container_dark
-                            : android.R.color.system_secondary_fixed_dim);
-                    ink = c.getColor(night ? android.R.color.system_on_secondary_container_dark
-                            : android.R.color.system_on_secondary_fixed);
-                } else {
-                    surface = c.getColor(night ? android.R.color.system_accent2_700 : android.R.color.system_accent2_200);
-                    ink = c.getColor(night ? android.R.color.system_accent2_100 : android.R.color.system_accent2_800);
-                }
-            }
 
             void draw(Canvas cv, long since) {
                 if (gesture.state == BackGesture.State.HIDDEN) return;
@@ -872,6 +1019,27 @@ class Edge {
                 cv.restore();
             }
         }
+    }
+
+    /** A media button's symbol, as Material draws it, centred in a 36 unit square. */
+    static Path glyph(int button, boolean playing) {
+        Path p = new Path();
+        if (button == EdgeModel.NEXT) {
+            p.moveTo(12, 12);
+            p.lineTo(20.5f, 18);
+            p.lineTo(12, 24);
+            p.close();
+            p.addRect(22, 12, 24, 24, Path.Direction.CW);
+        } else if (playing) {
+            p.addRect(12, 11, 16, 25, Path.Direction.CW);
+            p.addRect(20, 11, 24, 25, Path.Direction.CW);
+        } else {
+            p.moveTo(14, 11);
+            p.lineTo(25, 18);
+            p.lineTo(14, 25);
+            p.close();
+        }
+        return p;
     }
 
     // Leave the original touch with Home until a swipe actually starts. Long presses belong to

@@ -792,6 +792,15 @@ public final class Test {
                 recent);
     }
 
+    static PickerPlan media(int right, float anchorY, boolean[] occupied, int buttons) {
+        return EdgeModel.planLayout(0, 0, right, 2400, 0, 100, 0, 50, anchorY, 132, 168, 24, 90, 600, occupied,
+                new String[0], RECENT, buttons);
+    }
+
+    static List<PickerSlot> mediaSlots(PickerPlan p) {
+        return p.slots().stream().filter(s -> s.kind() == EdgeModel.MEDIA).toList();
+    }
+
     static void edgeModel() {
         suite("edge: flag constant", () -> eq(0x00800000, EdgeModel.FLAG_EXCLUDE_FROM_RECENTS));
 
@@ -937,7 +946,7 @@ public final class Test {
             near(972 - 168 - 600, p.glowTo());
             eq(5, p.slots().size());   // as many as fit under the status bar
             for (int i = 0; i < 5; i++) {
-                eq(new PickerSlot(i, true, 972, 984 - 168 * i, 168), p.slots().get(i));
+                eq(new PickerSlot(i, EdgeModel.RECENT, 972, 984 - 168 * i, 168), p.slots().get(i));
                 check(p.slots().get(i).y() - 84 >= p.top(), "under the top");
             }
             eq(List.of(), plan(1080, 1200, null, null, null).slots());        // no permission, nothing on home
@@ -959,13 +968,13 @@ public final class Test {
             near(984, recents.get(0).y());
             near(984 - 168, recents.get(1).y());   // no gap where r1 was skipped
             List<PickerSlot> home = p.slots().stream().filter(s -> !s.isRecent()).toList();
-            eq(List.of(new PickerSlot(7, false, 972 - 168, 1200 + 132 + 84, 168),
-                    new PickerSlot(13, false, 972, 1200 + 132 + 84 + 168, 168)), home);
+            eq(List.of(new PickerSlot(7, EdgeModel.HOME, 972 - 168, 1200 + 132 + 84, 168),
+                    new PickerSlot(13, EdgeModel.HOME, 972, 1200 + 132 + 84 + 168, 168)), home);
             near(972 - 1.5f * 168 - 600, p.glowTo());
             eq(p.slots().size() - 2, p.slots().indexOf(home.get(0)));   // recents first, then home in slot order
 
             PickerPlan one = plan(1080, 1200, apps(34), keys, List.of());   // a single app: right under the row
-            eq(List.of(new PickerSlot(34, false, 972, 1200 + 132 + 84, 168)), one.slots());
+            eq(List.of(new PickerSlot(34, EdgeModel.HOME, 972, 1200 + 132 + 84, 168)), one.slots());
         });
 
         suite("edge: layout, near the top bezel", () -> {
@@ -974,8 +983,8 @@ public final class Test {
             check(p.homeFits(), "fits");
             eq(PER, p.slots().size()); // and there is no room for recents above
             check(p.slots().stream().noneMatch(PickerSlot::isRecent), "no recents");
-            eq(new PickerSlot(0, false, 972 - 4 * 168, 300 + 132 + 84, 168), p.slots().get(0));
-            eq(new PickerSlot(34, false, 972, 300 + 132 + 6.5f * 168, 168), p.slots().get(34));
+            eq(new PickerSlot(0, EdgeModel.HOME, 972 - 4 * 168, 300 + 132 + 84, 168), p.slots().get(0));
+            eq(new PickerSlot(34, EdgeModel.HOME, 972, 300 + 132 + 6.5f * 168, 168), p.slots().get(34));
             near(0, p.glowTo());   // the tint reaches the left of the screen
 
             PickerPlan just = plan(1080, 124 + 168 + 132, apps(), null, RECENT);   // room for exactly one
@@ -1045,6 +1054,69 @@ public final class Test {
             PickerPlan full = plan(1080, 1400, allApps(), new String[0], RECENT);
             for (int i = 0; i < full.slots().size(); i++)
                 eq(i, EdgeModel.hitSlot(full.slots(), full.cx(), full.slots().get(i).x(), full.slots().get(i).y()));
+        });
+
+        suite("edge: layout, media card", () -> {
+            int both = 1 << EdgeModel.PLAY_PAUSE | 1 << EdgeModel.NEXT;
+            PickerPlan p = media(1080, 1200, apps(7, 13), both);
+            // 2×2 cells over the home columns 2 and 3, beside the recents, its bottom on the row.
+            check(p.hasMedia(), "a card");
+            near(972 - 2.5f * 168, p.mediaLeft());
+            near(972 - .5f * 168, p.mediaRight());
+            near(1200 - 132 - 2 * 168, p.mediaTop());
+            near(1200 - 132, p.mediaBottom());
+            // Its buttons fill the bottom half, level with the first recent. The whole card opens the player.
+            eq(List.of(new PickerSlot(EdgeModel.PLAY_PAUSE, EdgeModel.MEDIA, 972 - 2 * 168, 984, 168),
+                    new PickerSlot(EdgeModel.NEXT, EdgeModel.MEDIA, 972 - 168, 984, 168),
+                    new PickerSlot(EdgeModel.OPEN, EdgeModel.MEDIA, 972 - 1.5f * 168, 984 - 84, 336)), mediaSlots(p));
+            // After the recents and home, which stay where they were.
+            PickerPlan without = plan(1080, 1200, apps(7, 13), new String[0], RECENT);
+            eq(without.slots(), p.slots().subList(0, p.slots().size() - 3));
+            check(!without.hasMedia(), "no card");
+            near(972 - 1.5f * 168 - 600, without.glowTo());
+            near(0, p.glowTo());
+            near(2292 - 2.5f * 168 - 600, media(2400, 1200, apps(), both).glowTo());   // the tint reaches past it
+            // The buttons first, then the rest of the card; nothing around it.
+            List<PickerSlot> s = p.slots();
+            int play = s.size() - 3, next = s.size() - 2, open = s.size() - 1;
+            eq(play, EdgeModel.hitSlot(s, p.cx(), 972 - 2 * 168, 984));
+            eq(next, EdgeModel.hitSlot(s, p.cx(), 972 - 168, 984));
+            eq(play, EdgeModel.hitSlot(s, p.cx(), 972 - 1.5f * 168, 984));        // their shared border: play's
+            eq(open, EdgeModel.hitSlot(s, p.cx(), 972 - 2 * 168, 984 - 168));       // the top half
+            eq(open, EdgeModel.hitSlot(s, p.cx(), 972 - 168, 984 - 168));
+            eq(open, EdgeModel.hitSlot(s, p.cx(), 972 - 2.5f * 168, 984 - 85));     // its left edge
+            eq(0, EdgeModel.hitSlot(s, p.cx(), 972 - 84, 984));                     // the border with the recents
+            eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 2.5f * 168 - 1, 984));
+            eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 1.5f * 168, 1200 - 132 - 2 * 168 - 1));
+            // Without next: the same card, its right half opens the player.
+            PickerPlan alone = media(1080, 1200, apps(), 1 << EdgeModel.PLAY_PAUSE);
+            eq(List.of(EdgeModel.PLAY_PAUSE, EdgeModel.OPEN), mediaSlots(alone).stream().map(PickerSlot::sourceIndex)
+                    .toList());
+            eq(alone.slots().size() - 1, EdgeModel.hitSlot(alone.slots(), alone.cx(), 972 - 168, 984));
+            near(p.mediaLeft(), alone.mediaLeft());
+            check(!media(1080, 1200, apps(), 0).hasMedia() && mediaSlots(media(1080, 1200, apps(), 0)).isEmpty(),
+                    "none");
+            // With a full first page too, every app and button is hit at its centre.
+            PickerPlan full = media(1080, 1400, allApps(), both);
+            eq(3, mediaSlots(full).size());
+            for (int i = 0; i < full.slots().size() - 1; i++)
+                eq(i, EdgeModel.hitSlot(full.slots(), full.cx(), full.slots().get(i).x(), full.slots().get(i).y()));
+        });
+
+        suite("edge: layout, media card near the top and on narrow screens", () -> {
+            int both = 1 << EdgeModel.PLAY_PAUSE | 1 << EdgeModel.NEXT;
+            PickerPlan just = media(1080, 124 + 2 * 168 + 132, apps(), both);   // just fits under the status bar
+            check(just.hasMedia(), "fits");
+            near(124, just.mediaTop());
+            PickerPlan over = media(1080, 124 + 2 * 168 + 131, apps(), both);
+            check(!over.hasMedia() && mediaSlots(over).isEmpty(), "no room above");
+            // Narrower: smaller cells, the card's left on the margin, its right still at the recents.
+            PickerPlan narrow = media(400, 1200, apps(), both);
+            near((292 - 84 - 24) / 2f, mediaSlots(narrow).get(0).pitch());
+            near(narrow.left(), narrow.mediaLeft());
+            near(292 - 84, narrow.mediaRight());
+            // Too narrow for the minimum size: none.
+            check(!media(380, 1200, apps(), both).hasMedia(), "too small");
         });
 
         suite("edge: spring", () -> {

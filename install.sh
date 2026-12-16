@@ -76,6 +76,9 @@ allow "recent apps in the picker: Settings > Apps > Special access > Usage acces
   appops set app.uchikado GET_USAGE_STATS allow
 allow "recent apps in the picker (adb only)" pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS
 allow "recent apps in the picker (adb only)" pm grant app.uchikado android.permission.DUMP
+# The picker's media controls: Android lists what plays only for a notification listener. Uchikado's gets none
+allow "media controls in the picker: Settings > Apps > Special access > Notification access > Uchikado media" \
+  cmd notification allow_listener app.uchikado/app.uchikado.Media
 # Add the "Uchikado back" accessibility service for Back, Home and short taps under the handle.
 on=$(services)
 case "$on" in

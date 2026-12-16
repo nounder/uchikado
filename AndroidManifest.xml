@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.uchikado" android:versionCode="1" android:versionName="1.0">
 
-    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
     <!-- lets "Uninstall" open the system uninstall dialog -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- the edge picker: Android's recent apps, read from the activity manager's dump, which needs both of the
@@ -40,6 +40,16 @@
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/edge_actions" />
+        </service>
+        <!-- The picker's media controls. Android lists the apps' media sessions only for a notification listener:
+             allowed by adb (install.sh). Every type of notification is turned off for it, and it reads none. -->
+        <service android:name=".Media" android:exported="true" android:label="Uchikado media"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data android:name="android.service.notification.disabled_filter_types"
+                android:value="conversations|alerting|silent|ongoing" />
         </service>
     </application>
 </manifest>

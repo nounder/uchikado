@@ -1,6 +1,6 @@
 # Uchikado
 
-A minimal Android home screen for phones and foldables, built from the command line without Android Studio. Android 13 and later.
+A minimal Android home screen for phones and foldables, built from the command line without Android Studio. Android 16 and later.
 
 | unfolded: two pages side by side | folded: one page on the cover screen |
 | --- | --- |
