@@ -30,6 +30,8 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextPaint;
@@ -286,6 +288,15 @@ class Edge {
         start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
+    /** Android's own screenshot, through our accessibility service, once the picker has left the screen. */
+    void screenshot() {
+        Back service = Back.on;
+        if (service == null) return;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> Log.i("uchikado", "edge: screenshot"
+                + (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT) ? "" : " refused")),
+                150);
+    }
+
     /** Home, as the home button does it: through our accessibility service, else by opening the home screen (us). */
     void goHome() {
         Log.i("uchikado", "edge: home");
@@ -420,8 +431,6 @@ class Edge {
         Media.Playing playing;             // null: no media card
         EdgeModel.PickerPlan plan;         // where the items rest: one item per slot
         final RectF card = new RectF();    // the media card as drawn, inside its 2×2 cells
-        final RectF tile = new RectF();    // the output card as drawn, inside its cell: empty without one
-        Item output;                       // its button, or null
         String title = "", artist = "";    // cut to fit on it
         float cardOpacity = 1;
         final float rightInset, heightFraction;
@@ -438,8 +447,7 @@ class Edge {
         // The card: its cover, or a plain fill without one, a shade over both for the title and buttons, and a rim.
         final Paint cover = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG),
                 cardFill = new Paint(Paint.ANTI_ALIAS_FLAG), scrim = new Paint(Paint.ANTI_ALIAS_FLAG),
-                rim = new Paint(Paint.ANTI_ALIAS_FLAG), symbol = new Paint(Paint.ANTI_ALIAS_FLAG),
-                tileFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+                rim = new Paint(Paint.ANTI_ALIAS_FLAG), symbol = new Paint(Paint.ANTI_ALIAS_FLAG);
         float cardScale = 1;               // the card grows while selected, to open the player
         final int[] at = new int[2];
         BackGesture gesture;
@@ -463,7 +471,9 @@ class Edge {
         class Item {
             final Launcher.App app;    // null on the media card
             final Drawable icon;
-            final int button;          // EdgeModel.PLAY_PAUSE, NEXT, OPEN (the card itself) or OUTPUT
+            final int button;          // EdgeModel.PLAY_PAUSE, NEXT, OPEN (the card itself), OUTPUT or SCREENSHOT
+            final RectF tile;          // the output or screenshot card as drawn, inside its cell, or null
+            final Paint tileFill;
             final Path glyph;          // a button's symbol, in a 36 unit square
             final float x, y, pitch;   // where it rests. Its hit target stays in place throughout a slide
             final float rest;          // its size there
@@ -476,19 +486,32 @@ class Edge {
                 icon = app.ownIcon(iconSize);   // its alpha changes here: not the drawable the home screen draws
                 button = -1;
                 glyph = null;
+                tile = null;
+                tileFill = null;
                 rest = size;
                 this.x = drawX = x;
                 this.y = drawY = y;
                 this.pitch = pitch;
             }
 
-            /** A media button, the card around them, or the output card's. The card never moves: it grows a little
-             * while selected. */
+            /** A media button, the card around them, or the output or screenshot card's. The media card never moves:
+             * it grows a little while selected. The output and screenshot cards: a card of their own each. */
             Item(int button, float x, float y, float pitch) {
                 app = null;
                 icon = null;
                 this.button = button;
-                glyph = button == EdgeModel.OPEN ? null : glyph(button, playing.playing());
+                glyph = button == EdgeModel.OPEN ? null : glyph(button, playing != null && playing.playing());
+                if (button == EdgeModel.OUTPUT || button == EdgeModel.SCREENSHOT) {
+                    float r = pitch * (.5f - .09f);   // the media card's inset
+                    tile = new RectF(x - r, y - r, x + r, y + r);
+                    tileFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    tileFill.setShader(new LinearGradient(0, tile.top, 0, tile.bottom,
+                            getContext().getColor(android.R.color.system_accent1_600),
+                            getContext().getColor(android.R.color.system_accent1_900), Shader.TileMode.CLAMP));
+                } else {
+                    tile = null;
+                    tileFill = null;
+                }
                 rest = button == EdgeModel.OPEN ? 0 : dp(44);
                 this.x = drawX = x;
                 this.y = drawY = y;
@@ -645,7 +668,7 @@ class Edge {
             }
             plan = EdgeModel.planLayout(bounds.left, bounds.top, bounds.right, bounds.bottom,
                     bars.left, bars.top, bars.right, bars.bottom, anchorY(), row, cell, dp(8), dp(30), dp(200),
-                    occupied, keys, recentKeys, playing == null ? 0 : playing.buttons());
+                    occupied, keys, recentKeys, (playing == null ? 0 : playing.buttons()) | 1 << EdgeModel.SCREENSHOT);
             cx = plan.cx();
             cy = plan.cy();
             top = plan.top();
@@ -656,8 +679,6 @@ class Edge {
             if (plan.hasMedia()) card.set(plan.mediaLeft() + inset, plan.mediaTop() + inset, plan.mediaRight() - inset,
                     plan.mediaBottom() - inset);
             else card.setEmpty();
-            tile.setEmpty();
-            output = null;
             items.clear();
             for (EdgeModel.PickerSlot slot : plan.slots()) {
                 int i = slot.sourceIndex();
@@ -666,11 +687,6 @@ class Edge {
                     case EdgeModel.HOME -> new Item(apps.get(keys[i]), slot.x(), slot.y(), slot.pitch());
                     default -> new Item(i, slot.x(), slot.y(), slot.pitch());
                 });
-                if (slot.kind() == EdgeModel.MEDIA && i == EdgeModel.OUTPUT) {
-                    output = items.get(items.size() - 1);
-                    float r = slot.pitch() / 2 - inset;
-                    tile.set(slot.x() - r, slot.y() - r, slot.x() + r, slot.y() + r);
-                }
             }
             if (plan.hasMedia()) dressCard();
             // Keep the tint strongest behind the picker icons.
@@ -760,7 +776,7 @@ class Edge {
         }
 
         /** The finger let go: switch to the lit app, press the lit media button, open the player or the outputs,
-         * go back or home, or close. */
+         * take a screenshot, go back or home, or close. */
         void release() {
             if (lit == BACK_LIT) {
                 close(true);
@@ -770,10 +786,15 @@ class Edge {
                 goHome();
             } else if (lit < 0) close(true);
             else if (items.get(lit).app == null) {
-                int button = items.get(lit).button;
-                if (button == EdgeModel.OPEN) openPlayer();
-                else if (button == EdgeModel.OUTPUT) openOutputs(playing, new RectF(tile));
-                else playing.press(button);
+                Item t = items.get(lit);
+                if (t.button == EdgeModel.SCREENSHOT) {
+                    close(false);   // at once: not in the picture
+                    screenshot();
+                    return;
+                }
+                if (t.button == EdgeModel.OPEN) openPlayer();
+                else if (t.button == EdgeModel.OUTPUT) openOutputs(playing, new RectF(t.tile));
+                else playing.press(t.button);
                 close(true);
             } else {
                 Item t = items.get(lit);
@@ -856,7 +877,9 @@ class Edge {
             Item active = lit >= 0 ? items.get(lit) : null;
             boolean easing = (lit == BACK_LIT || lit == HOME_LIT) && since < 300;
             if (active != null && picker == this) easing = active.move(now, true);
-            if (plan.hasMedia()) easing |= drawCard(cv, active, k);
+            easing |= fadeCards(active, k);
+            if (plan.hasMedia()) drawCard(cv);
+            drawTiles(cv);
             for (Item t : items) {
                 // The lifted icon is drawn once, last. Leave its original cell empty.
                 if (t == active) continue;
@@ -874,7 +897,9 @@ class Edge {
             if (recent == null && gesture.state == BackGesture.State.HIDDEN) {
                 String label = "For recent apps, run install.sh";
                 float w = text.measureText(label) + dp(28), h = dp(36);
-                float y = plan.hasMedia() ? card.top - dp(8) - h / 2 : cy - row - cell / 2;
+                float over = plan.hasMedia() ? card.top : Float.MAX_VALUE;   // above the cards
+                for (Item t : items) if (t.tile != null) over = Math.min(over, t.tile.top);
+                float y = over < Float.MAX_VALUE ? over - dp(8) - h / 2 : cy - row - cell / 2;
                 float x = Math.max(w / 2 + dp(8), cx + cell / 2 - w / 2);
                 paint.setColor((int) (.9f * shown * 255) << 24 | DARK);
                 cv.drawRoundRect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, h / 2, h / 2, paint);
@@ -903,7 +928,7 @@ class Edge {
             float s = t.diameter();
             if (t.app == null) {   // on a card: a white symbol, which grows with the media card while it rests
                 if (t.glyph == null) return;   // the card itself: drawCard's
-                float grow = t.lift == 0 && t != output ? cardScale : 1;
+                float grow = t.lift == 0 && t.tile == null ? cardScale : 1;
                 float x = card.centerX() + (t.drawX - card.centerX()) * grow;
                 float y = card.centerY() + (t.drawY - card.centerY()) * grow;
                 s *= grow;
@@ -939,7 +964,6 @@ class Edge {
             Context c = getContext();
             int light = c.getColor(android.R.color.system_accent1_600), deep = c.getColor(android.R.color.system_accent1_900);
             cardFill.setShader(new LinearGradient(0, card.top, 0, card.bottom, light, deep, Shader.TileMode.CLAMP));
-            tileFill.setShader(new LinearGradient(0, tile.top, 0, tile.bottom, light, deep, Shader.TileMode.CLAMP));
             scrim.setShader(new LinearGradient(0, card.top, 0, card.bottom, new int[] {0x99000000, 0, 0, 0x8C000000},
                     new float[] {0, .5f, .55f, 1}, Shader.TileMode.CLAMP));
             float width = card.width() - 2 * dp(12);
@@ -947,16 +971,19 @@ class Edge {
             artist = TextUtils.ellipsize(playing.artist(), artistText, width, TextUtils.TruncateAt.END).toString();
         }
 
-        /** The media card under its buttons, and the output card: dimmed while an app is lifted. The media card grows
-         * while it is selected itself, the output card's rim lights up while its symbol is lifted. True: still
-         * easing. */
-        boolean drawCard(Canvas cv, Item active, float k) {
+        /** The cards dim while an app is lifted. True: still easing. */
+        boolean fadeCards(Item active, float k) {
             float target = active != null && active.app != null ? .58f : 1;
             cardOpacity += (target - cardOpacity) * k;
             boolean easing = Math.abs(target - cardOpacity) >= .005f;
             if (!easing) cardOpacity = target;
+            return easing;
+        }
+
+        /** The media card under its buttons. It grows while it is selected itself. */
+        void drawCard(Canvas cv) {
             int alpha = Math.round(shown * cardOpacity * 255);
-            if (alpha == 0) return easing;
+            if (alpha == 0) return;
             Item whole = items.get(items.size() - 1);   // OPEN comes last
             float lift = whole.button == EdgeModel.OPEN ? whole.lift : 0;
             cardScale = 1 + .06f * lift;
@@ -978,15 +1005,23 @@ class Edge {
             artistText.setAlpha(Math.round(alpha * .8f));
             cv.drawText(artist, x, y + titleText.descent() - artistText.ascent() + dp(1), artistText);
             cv.restore();
-            if (output != null) {
+        }
+
+        /** The output and screenshot cards. Each one's rim lights up while its symbol is lifted. */
+        void drawTiles(Canvas cv) {
+            int alpha = Math.round(shown * cardOpacity * 255);
+            if (alpha == 0) return;
+            float half = rim.getStrokeWidth() / 2;
+            for (Item t : items) {
+                if (t.tile == null) continue;
+                RectF tile = t.tile;
                 float tr = tile.width() * .3f;
-                tileFill.setAlpha(alpha);
-                cv.drawRoundRect(tile, tr, tr, tileFill);
-                rim.setAlpha(Math.round(alpha * (.14f + .5f * output.lift)));
+                t.tileFill.setAlpha(alpha);
+                cv.drawRoundRect(tile, tr, tr, t.tileFill);
+                rim.setAlpha(Math.round(alpha * (.14f + .5f * t.lift)));
                 cv.drawRoundRect(tile.left + half, tile.top + half, tile.right - half, tile.bottom - half, tr - half,
                         tr - half, rim);
             }
-            return easing;
         }
 
 
@@ -1064,7 +1099,15 @@ class Edge {
     /** A media button's symbol, as Material draws it, centred in a 36 unit square. */
     static Path glyph(int button, boolean playing) {
         Path p = new Path();
-        if (button == EdgeModel.OUTPUT) {   // a speaker, sounding
+        if (button == EdgeModel.SCREENSHOT) {   // a viewfinder: four corners round a dot
+            for (int corner = 0; corner < 4; corner++) {
+                float x = corner % 2 == 0 ? 10 : 21, y = corner < 2 ? 10 : 24;   // the corner's horizontal stroke
+                p.addRect(x, y, x + 5, y + 2, Path.Direction.CW);
+                float vx = corner % 2 == 0 ? 10 : 24, vy = corner < 2 ? 10 : 21;  // and its vertical one
+                p.addRect(vx, vy, vx + 2, vy + 5, Path.Direction.CW);
+            }
+            p.addCircle(18, 18, 3, Path.Direction.CW);
+        } else if (button == EdgeModel.OUTPUT) {   // a speaker, sounding
             p.moveTo(10, 15);
             p.lineTo(13, 15);
             p.lineTo(17, 11);

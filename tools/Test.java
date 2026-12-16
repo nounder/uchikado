@@ -1126,6 +1126,33 @@ public final class Test {
                     mediaSlots(media(400, 1200, apps(), all)).stream().map(PickerSlot::sourceIndex).toList());
         });
 
+        suite("edge: layout, the screenshot card", () -> {
+            int shot = 1 << EdgeModel.SCREENSHOT, all = 1 << EdgeModel.PLAY_PAUSE | 1 << EdgeModel.NEXT
+                    | 1 << EdgeModel.OUTPUT | shot;
+            // With media: above the output card, beside the media card's top row.
+            PickerPlan p = media(1080, 1200, apps(7, 13), all);
+            List<PickerSlot> tools = p.slots().stream().filter(t -> t.kind() == EdgeModel.TOOL).toList();
+            eq(List.of(new PickerSlot(EdgeModel.SCREENSHOT, EdgeModel.TOOL, 972 - 3 * 168, 732 + 84, 168)), tools);
+            eq(p.slots().indexOf(tools.get(0)), EdgeModel.hitSlot(p.slots(), p.cx(), 972 - 3 * 168, 732 + 84));
+            eq(mediaSlots(media(1080, 1200, apps(7, 13), all & ~shot)), mediaSlots(p));   // the rest stays
+            // Without media: beside the first recent app, level with it.
+            PickerPlan alone = media(1080, 1200, apps(), shot);
+            check(!alone.hasMedia(), "no media card");
+            eq(List.of(new PickerSlot(EdgeModel.SCREENSHOT, EdgeModel.TOOL, 972 - 168, 1200 - 132 - 84, 168)),
+                    alone.slots().stream().filter(t -> t.kind() == EdgeModel.TOOL).toList());
+            near(972 - 84 - 168 - 600, alone.glowTo());
+            near(2292 - 84 - 168 - 600, media(2400, 1200, apps(), shot).glowTo());   // the tint reaches past it
+            // Too near the top for the media card: the screenshot card alone, beside the recents.
+            PickerPlan high = media(1080, 124 + 168 + 132, apps(), all);
+            check(!high.hasMedia(), "no room for the media card");
+            eq(List.of(EdgeModel.SCREENSHOT), high.slots().stream().filter(t -> t.kind() != EdgeModel.RECENT)
+                    .map(PickerSlot::sourceIndex).toList());
+            check(media(1080, 124 + 168 + 131, apps(), all).slots().stream()
+                    .noneMatch(t -> t.kind() == EdgeModel.TOOL), "nor for it");
+            // Without the bit: none.
+            check(media(1080, 1200, apps(), 0).slots().stream().noneMatch(t -> t.kind() == EdgeModel.TOOL), "off");
+        });
+
         suite("edge: layout, media card near the top and on narrow screens", () -> {
             int both = 1 << EdgeModel.PLAY_PAUSE | 1 << EdgeModel.NEXT;
             PickerPlan just = media(1080, 124 + 2 * 168 + 132, apps(), both);   // just fits under the status bar

@@ -527,6 +527,12 @@ public final class DemoDevice extends Instrumentation {
     /** "Uninstalled" stays for a few seconds, and would be in the picture. */
     void waitToastGone() { until(4000, () -> !sh("dumpsys window windows").contains("u0 Toast}")); }
 
+    /** Android's screenshots so far. */
+    int screenshots() {
+        return (int) sh("ls /sdcard/Pictures/Screenshots /sdcard/DCIM/Screenshots 2>/dev/null").lines()
+                .filter(l -> l.endsWith(".png") || l.endsWith(".jpg")).count();
+    }
+
     String focus() { return first(sh("dumpsys window displays"), Pattern.compile("mCurrentFocus")); }
 
     String pickerWindow() { return first(sh("dumpsys window windows"), PICKER); }
@@ -657,6 +663,7 @@ public final class DemoDevice extends Instrumentation {
     int shortSwipes;
     boolean edgeTicks, nativeTicks, serviceToggles, survivesDestruction, survivesProcessKill;
     String mediaPicker = "", mediaPaused = "", mediaOpened = "", outputsOpen = "", outputsClosed = "";
+    boolean screenshotTaken;
     final StringBuffer pressed = new StringBuffer();   // what the song's session was asked to do, in order
     String pngErrors = "";
 
@@ -1137,6 +1144,17 @@ public final class DemoDevice extends Instrumentation {
             tap(300, 1500);                                // beside the panel: closed
             pause(600);
             outputsClosed = focus();
+            int before = screenshots();
+            down(2190, 900);                               // a screenshot of the player, above the output card
+            movePath(2150, 900, 2050, 885, 1900, 800, 1673, 565);
+            pause(400);
+            shot("edge-screenshot");
+            up(1673, 565);
+            screenshotTaken = until(5000, () -> screenshots() > before);
+            pause(500);                                    // written out
+            sh("cp \"$(ls -t /sdcard/Pictures/Screenshots/* /sdcard/DCIM/Screenshots/* 2>/dev/null | head -1)\" "
+                    + STAGE + "/android-screenshot.png");   // what Android saved, for the page
+            until(10000, () -> !sh("dumpsys window windows").contains("creenshot"));   // its preview gone
         } finally {
             song.release();
         }
@@ -1340,6 +1358,8 @@ public final class DemoDevice extends Instrumentation {
                 () -> logLines.stream().anyMatch(l -> l.startsWith("edge: outputs for app.uchikado.demo: ")
                         && l.contains(" (on)")) && has(outputsOpen, "uchikado outputs")
                         && has(outputsClosed, "documentsui"));
+        check("Edge swipe: the screenshot card takes Android's screenshot of the app",
+                () -> screenshotTaken && logLines.contains("edge: screenshot"));
         check("Edge swipe: Back works near the bottom of the screen", () ->
                 !bottomPicker.isEmpty() && !found(wentBack, "deskclock|uchikado picker"));
         check("After unfolding, Clock appears and opens at its new position", () ->
@@ -1441,7 +1461,10 @@ public final class DemoDevice extends Instrumentation {
                 + fig("edge-media-paused", "Paused", "Released on pause. Next skips to the next song.")
                 + fig("edge-media-open", "The player", "Release on the cover to open the app.")
                 + fig("edge-output", "Output", "The card beside it: where the phone plays its media.")
-                + fig("edge-outputs", "Outputs", "Where the phone plays its media. Tap one to switch.") + "</div>\n"
+                + fig("edge-outputs", "Outputs", "Where the phone plays its media. Tap one to switch.")
+                + fig("edge-screenshot", "Screenshot", "Release on it for a screenshot, without the picker.")
+                + fig("android-screenshot", "Saved", "Android's screenshot: the app alone.")
+                + "</div>\n"
                 + "<pre>" + html(log) + "</pre>\n"
                 + (crash.isEmpty() ? "" : "<h2>Crash</h2><pre>" + html(crash) + "</pre>") + "\n"
                 + "</main></body></html>\n";
