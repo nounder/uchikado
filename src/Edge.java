@@ -35,20 +35,17 @@ import java.io.IOException;
 import java.util.*;
 import java.util.function.Consumer;
 
-/**
- * The edge handle: an invisible strip on the right edge of the screen, for the right thumb, over every app (needs
- * "Display over other apps"). Slide in from it and keep the thumb down: the picker opens (see Picker). Above the
- * thumb, Android's recent apps that are not on the first home page; below it, that page; straight in, back
- * and then home (through the Back accessibility service). Let go on an app to switch to it. A short tap goes to the
- * app underneath. Only a swipe opens the picker.
- */
+/** Home detects swipes directly. Over other apps a transparent input window detects the same gesture.
+ * The picker itself exists only during a swipe and its dismissal. */
 class Edge {
     static final int BACK_LIT = -2, HOME_LIT = -3;  // straight in: back once pulled in a little, then home
     static final int DARK = 0x202124;
     final Launcher l;
     Context c;                   // window context for our overlay windows: they live on when the launcher is behind
     WindowManager wm;
-    Handle handle;
+    boolean onHome, enabled;
+    final Swipe homeSwipe = new Swipe();
+    Handle handle;   // input only, while another app is in front
     Picker picker, closing;      // the current picker and any unfinished dismissal
 
     Edge(Launcher l) { this.l = l; }
@@ -58,31 +55,50 @@ class Edge {
 
     boolean wanted() { return l.prefs.getBoolean("edge", true); }
 
-    boolean shown() { return handle != null; }
-
-    /** Adds or removes the handle as set and allowed. Runs on resume: we may be back from the permission screen. */
     void update() {
-        // Without tap forwarding, even a transparent handle would block the app underneath.
-        boolean on = wanted() && Back.on != null && Settings.canDrawOverlays(l);
-        if (on && handle == null) {
-            if (c == null) {
-                c = l.createWindowContext(l.getDisplay(), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
-                wm = c.getSystemService(WindowManager.class);
-            }
+        enabled = wanted() && Back.on != null && Settings.canDrawOverlays(l);
+        if (!enabled) {
+            remove();
+            return;
+        }
+        if (c == null) {
+            c = l.createWindowContext(l.getDisplay(), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+            wm = c.getSystemService(WindowManager.class);
+        }
+        if (onHome) {
+            removeHandle();
+        } else if (handle == null) {
+            homeSwipe.cancel();
             handle = new Handle();
             wm.addView(handle, handle.lp);
-        } else if (!on && handle != null) remove();
+        }
+        updateHomeEdge();
     }
 
-    void remove() {
-        close(false);
-        if (closing != null) closing.fade.end();
-        if (handle != null) wm.removeView(handle);
+    void updateHomeEdge() {
+        int w = l.root.getWidth();
+        l.root.setSystemGestureExclusionRects(enabled && onHome
+                ? List.of(new Rect(w - dp(Handle.WIDTH), 0, w, l.root.getHeight())) : List.of());
+    }
+
+    void removeHandle() {
+        if (handle == null) return;
+        handle.swipe.cancel();
+        wm.removeView(handle);
         handle = null;
     }
 
+    void remove() {
+        enabled = false;
+        homeSwipe.cancel();
+        removeHandle();
+        close(false);
+        if (closing != null) closing.fade.end();
+        updateHomeEdge();
+    }
+
     void toggle() {
-        boolean on = !shown();
+        boolean on = !enabled;
         l.prefs.edit().putBoolean("edge", on).apply();
         if (on && !Settings.canDrawOverlays(l)) settings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
         else if (on && Back.on == null) l.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
@@ -155,7 +171,7 @@ class Edge {
 
     /** Open only when the finger has moved beyond touch slop. */
     void open(float x, float y) {
-        if (picker != null || handle == null) return;
+        if (picker != null || !enabled) return;
         if (closing != null) closing.fade.end();
         List<Launcher.App> recent = recent();
         Log.i("uchikado", "edge: " + (recent == null ? "no recent apps: no DUMP permission" : recent.size() + " recent app(s)"));
@@ -253,7 +269,7 @@ class Edge {
             fingerX = x;
             fingerY = y;
             indicator = new Indicator();
-            // The handle owns the swipe. Keep focus with the app and absorb any extra touches here.
+            // The original window owns the swipe. Keep focus with the app and absorb any extra touches here.
             lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
             lp.flags |= WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -433,12 +449,13 @@ class Edge {
             changed = SystemClock.uptimeMillis();
             if (previous >= 0) items.get(previous).startMove(changed);
             if (i >= 0) items.get(i).startMove(changed);
-            if (i >= 0) handle.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            View source = onHome ? l.root : handle;
+            if (i >= 0) source.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             else if (i == BACK_LIT || i == HOME_LIT) {
-                handle.performHapticFeedback(Build.VERSION.SDK_INT >= 34 ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+                source.performHapticFeedback(Build.VERSION.SDK_INT >= 34 ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
                         : HapticFeedbackConstants.VIRTUAL_KEY);
             } else if (previous == BACK_LIT && Build.VERSION.SDK_INT >= 34) {
-                handle.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE);
+                source.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE);
             }
             invalidate();
         }
@@ -663,17 +680,30 @@ class Edge {
         }
     }
 
-    /** Full-height right edge. Swipes stay here. A short single-finger tap goes underneath. */
+    // Leave the original touch with Home until a swipe actually starts. Long presses belong to
+    // the app or widget, including drags which start in the rightmost column.
+    boolean homeTouch(MotionEvent e) {
+        if (!enabled || !onHome) return false;
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            if (e.getX() < l.root.getWidth() - dp(Handle.WIDTH)) return false;
+        } else if (l.held != null || l.dragging || l.home.mode == 3) {
+            homeSwipe.cancel();
+            return false;
+        }
+        boolean open = picker != null;
+        boolean consumed = homeSwipe.touch(e);
+        if (!open && picker != null) l.cancelTouch(e);
+        return consumed;
+    }
+
+    /** Only needed over other apps. Short taps go to the app underneath. */
     class Handle extends View {
         static final int WIDTH = 22;
         final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(dp(WIDTH), WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        final VelocityTracker velocity = VelocityTracker.obtain();
-        float x0, y0;
-        long down;
-        boolean tracking, moved;
+        final Swipe swipe = new Swipe();
         Tap pending;
 
         Handle() {
@@ -699,7 +729,7 @@ class Edge {
 
         @Override protected void onConfigurationChanged(Configuration config) {
             super.onConfigurationChanged(config);
-            if (picker == null) tracking = false;
+            if (picker == null) swipe.tracking = false;
             if (pending != null) pending.finish();
             if (lp.width != dp(WIDTH)) {
                 lp.width = dp(WIDTH);
@@ -710,7 +740,7 @@ class Edge {
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             if (changed) {
-                if (picker == null) tracking = false;
+                if (picker == null) swipe.tracking = false;
                 if (pending != null) pending.finish();
             }
             setSystemGestureExclusionRects(List.of(new Rect(0, 0, right - left, bottom - top)));
@@ -729,7 +759,7 @@ class Edge {
                 if (pending != this || handle != Handle.this) return;
                 if (!isAttachedToWindow() || getDisplay().getDisplayId() != display || Back.on == null
                         || SystemClock.uptimeMillis() - released > ViewConfiguration.getTapTimeout()
-                        || !Back.on.tap(display, x0, y0, this)) finish();
+                        || !Back.on.tap(display, swipe.x0, swipe.y0, this)) finish();
             }
 
             @Override public void onCompleted(GestureDescription gesture) { finish(); }
@@ -763,7 +793,23 @@ class Edge {
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
-            if (pending != null || handle != this) return true;
+            if (pending == null && handle == this) swipe.touch(e);
+            return true;
+        }
+    }
+
+    class Swipe {
+        final VelocityTracker velocity = VelocityTracker.obtain();
+        float x0, y0;
+        long down;
+        boolean tracking, moved;
+
+        void cancel() {
+            if (tracking) close(false);
+            tracking = false;
+        }
+
+        boolean touch(MotionEvent e) {
             float x = e.getRawX(), y = e.getRawY();
             int action = e.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
@@ -774,12 +820,12 @@ class Edge {
                 moved = false;
                 velocity.clear();
             }
-            if (!tracking) return true;
+            if (!tracking) return false;
             if (action == MotionEvent.ACTION_CANCEL || e.getPointerCount() != 1
                     || (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
-                tracking = false;
-                close(false);
-                return true;
+                boolean consumed = picker != null;
+                cancel();
+                return consumed;
             }
             velocity.addMovement(e);
             for (int i = 0; !moved && i < e.getHistorySize(); i++)
@@ -793,10 +839,11 @@ class Edge {
                 velocity.computeCurrentVelocity(1000);
                 picker.slide(x, y, e.getEventTime(), -velocity.getXVelocity(), up);
                 if (up) picker.release();
-            } else if (up && !moved && e.getEventTime() - down < ViewConfiguration.getLongPressTimeout()) {
-                forwardTap(e.getEventTime());
+                return true;
             }
-            return true;
+            if (up && !moved && handle != null && e.getEventTime() - down < ViewConfiguration.getLongPressTimeout())
+                handle.forwardTap(e.getEventTime());
+            return false;
         }
     }
 }

@@ -123,7 +123,7 @@ J=${JAVA_HOME:-$T/jdk}; [ -d "$J/Contents/Home" ] && J=$J/Contents/Home
 wait $booting
 echo "emulator ready after $(($(date +%s) - start))s"
 
-# --- install them, with a fixed home screen and the edge handle's permissions
+# --- install them, with a fixed home screen and permissions for edge swipes
 $adb install -r build/uchikado.apk > /dev/null
 $adb install -r build/demo-app/demo.apk > /dev/null
 $adb shell appops set app.uchikado SYSTEM_ALERT_WINDOW allow   # "Display over other apps"
@@ -169,7 +169,8 @@ until_shown() {   # wait (at most 10 s) for an app's window, then for its animat
   n=0; until sh dumpsys window | grep -q "mCurrentFocus=.*$1" || [ $((n += 1)) -gt 40 ]; do sleep 0.2; done; sleep 0.6
 }
 focus() { sh dumpsys window | grep -m1 mCurrentFocus; }
-handle_frame() { sh dumpsys window windows | sed -n '/Window #.*uchikado edge}/,/Frames:/s/.* frame=\([^ ]*\).*/\1/p'; }
+picker_window() { sh dumpsys window windows | grep -m1 'Window #.*uchikado picker' || true; }
+edge_windows() { sh dumpsys window windows | grep -E 'Window #.*uchikado (edge|picker)}' || true; }
 until_logged() {  # wait (at most 10 s) for the launcher to log $1, then for the screen to settle
   n=0; until $adb logcat -d -s uchikado | grep -q "$1" || [ $((n += 1)) -gt 40 ]; do sleep 0.2; done; sleep ${2:-0.6}
 }
@@ -181,7 +182,7 @@ drag() {   # drag from x1 y1 to x2 y2, stay there for $5 small moves (~0.2 s eac
 }
 
 D=$IN; sleep 0.5; shot unfolded-home
-inner_handle=$(handle_frame)
+inner_idle=$(edge_windows)
 record 1104x920 unfolded
 drag 1214 408 110 408 1 drag                        # Maps, page 1 (right) -> page 2 (left)
 sh input swipe 1104 1500 1104 700 150; sleep 0.7    # swipe up: search
@@ -201,7 +202,7 @@ stop unfolded
 $adb emu fold > /dev/null; until_logged "page(s), folded" 1; sh input keyevent KEYCODE_WAKEUP
 n=0; while sh dumpsys window windows | grep -q "u0 Toast}" && [ $((n += 1)) -lt 20 ]; do sleep 0.2; done   # "Uninstalled"
 D=$CO; shot folded-home
-cover_handle=$(handle_frame)
+cover_idle=$(edge_windows)
 record 540x1046 folded
 swipes() { $adb logcat -d -s uchikado | grep -c "swipe " || true; }
 before=$(swipes)
@@ -244,7 +245,7 @@ pull_at_height() {
 upper_pull=$(pull_at_height 314 edge-top-rim)
 middle_pull=$(pull_at_height 1046 held)
 lower_pull=$(pull_at_height 1778 edge-bottom-rim)
-after_hold=$(handle_frame)
+after_hold=$(picker_window)
 record 540x1046 edge
 # Preview Back from the left, across apps and between two screens inside Clock.
 scrub_back() {
@@ -285,7 +286,6 @@ pull_picker() {
   sleep 0.5
 }
 cancel_picker() { sh input motionevent CANCEL 630 1046; sleep 0.4; }
-picker_window() { sh dumpsys window windows | grep -m1 'Window #.*uchikado picker' || true; }
 # Switch live window blur off and on while the picker is open over another app.
 sh settings put global disable_window_blurs 1
 sleep 0.5; pull_picker; shot edge-tint
@@ -347,12 +347,12 @@ sh settings put global disable_window_blurs 1
 sleep 0.5; shot edge-home-sharp
 tap 1060 1046; sleep 0.5; empty_home=$(focus); tapped_window=$(picker_window)
 pull_picker; shot edge-home-blur
-cancel_picker; shot edge-home-clear
+cancel_picker; shot edge-home-clear; after_cancel=$(edge_windows)
 sh settings delete global disable_window_blurs > /dev/null
 # Android can cancel touches when the display switches. A fresh swipe uses the new coordinates.
 $adb emu unfold > /dev/null; sleep 1.5
 D=$IN
-sh input motionevent DOWN 2160 644
+sh input motionevent DOWN 2160 644; before_swipe=$(edge_windows)
 for x in 2070 1900 1710; do sh input motionevent MOVE "$x" 644; done
 sleep 0.5; shot edge-unfolded; unfolded_picker=$(picker_window)
 sh input motionevent MOVE 1966 833; sh input motionevent UP 1966 833
@@ -378,7 +378,20 @@ tap 1705 1190; until_shown uchikado.Launcher; shot widget-fit
 chrome_widgets
 tap 690 790; until_shown AllowBindAppWidgetActivity; fits=$(focus)   # Dino (2×2) fits beside the clock
 sh input keyevent KEYCODE_BACK; sleep 0.6           # cancel
-tap 1435 750; until_shown deskclock.DeskClock; widget=$(focus)
+layout() { sh run-as app.uchikado cat shared_prefs/Launcher.xml | grep 'name="slots"' | sed 's|</string>.*||'; }
+clock_id=$(layout | awk -F'&#10;' '{print $11}')
+clock_cells() { layout | awk -F'&#10;' -v id="$clock_id" '{for (i=1; i<=NF; i++) if ($i==id) print i-1}' | paste -sd, -; }
+drag 1435 750 1656 750 1 widget-shift             # one column right, overlapping the old position
+shifted=$(clock_cells)
+before_drop=$(layout)
+drag 1656 750 1656 980 1 widget-blocked           # bottom row would cover Chrome search
+after_drop=$(layout)
+drag 1656 750 552 750 1 widget-drag               # across the hinge to page 2
+moved=$(clock_cells)
+search=$(layout | awk -F'&#10;' '{if ($23 ~ /^widget:/ && $23 == $24 && $23 == $25) print $23}')
+drag 2174 1083 1732 1308 1 widget-edge            # long press at the rim belongs to Chrome search
+edge_drop=$(layout | awk -F'&#10;' '{if ($23 $24 $25 == "" && $26 == $27 && $26 == $28) print $26}')
+tap 552 750; until_shown deskclock.DeskClock; widget=$(focus)
 sh input keyevent KEYCODE_HOME; until_shown uchikado.Launcher
 tap 2174 180; until_shown com.google.android.gm; edge_app=$(focus)   # Gmail in the upper right cell
 
@@ -398,41 +411,43 @@ services=$(sh cmd package query-services --components -a android.accessibilityse
 check "Back requests gesture dispatch only and receives no accessibility events" '[ "$services" = app.uchikado/.Back ] && sh dumpsys accessibility | grep -q "label=Uchikado back,.*capabilities=32, eventTypes=,"'
 check "Open: two pages side by side" 'echo "$log" | grep -q "2 page(s), open"'
 check "Folded: one page on the cover screen" 'echo "$log" | grep -q "1 page(s), folded"'
-check "Handle spans the outer 22 dp on both screens" '[ "$inner_handle" = "[2150,0][2208,1840]" ] && [ "$cover_handle" = "[1022,0][1080,2092]" ]'
+check "Home has no edge window at rest, on touch-down or after cancellation" '[ -z "$inner_idle$cover_idle$before_swipe$after_cancel" ]'
 check "Swipes from the rightmost pixel open the picker near the top and bottom" '[ -n "$upper_pull" ] && [ -n "$lower_pull" ] && edge_check rim'
-check "A pull starting 54 px in after a long hold opens the picker and leaves the handle fixed" '[ -n "$middle_pull" ] && [ "$after_hold" = "$cover_handle" ]'
+check "A pull starting 54 px in after a long hold opens the picker and releasing closes it" '[ -n "$middle_pull" ] && [ -z "$after_hold" ]'
 check "Half open detected" 'echo "$log" | grep -q "fold: half open"'
 check "Short swipes up and down do nothing" '[ "$short" = 0 ]'
 check "Swipe down opened the notifications" 'echo "$shade" | grep -q NotificationShade'
 check "Add to home put Contacts on the home screen" '$adb shell run-as app.uchikado cat shared_prefs/Launcher.xml | grep -q contacts'
 check "Uninstall removed Demo App" '! $adb shell pm list packages | grep -q com.example.demo'
 check "Go opened Settings" '$adb logcat -d | grep -q "START u0.*cmp=com.android.settings/.Settings"'
-check "Searched for Clock, added an analog widget and tapped it to open Clock" 'echo "$widget" | grep -q deskclock.DeskClock'
+check "The clock moves one column while reusing four of its own cells" '[ "$shifted" = "11,12,13,16,17,18" ]'
+check "Dropping the clock over Chrome search leaves both widgets in place" '[ "$before_drop" = "$after_drop" ]'
+check "The same six clock cells move to the other page and tapping the widget opens Clock" '[ "$moved" = "46,47,48,51,52,53" ] && echo "$widget" | grep -q deskclock.DeskClock'
 prefs=$($adb shell run-as app.uchikado cat shared_prefs/Launcher.xml)
-search=$(echo "$prefs" | awk -F'&#10;' '/name="slots"/ {if ($23 ~ /^widget:/ && $23 == $24 && $23 == $25 && $23 != $11) print $23}')
 check "With only two columns beside the clock, Chrome search lands in the nearest three cells below it" '[ -n "$search" ]'
+check "Holding and dragging at the right edge moves Chrome search" '[ -n "$search" ] && [ "$search" = "$edge_drop" ]'
 check "Cancelling leaves no pending widget" 'echo "$fits" | grep -q AllowBindAppWidgetActivity && ! echo "$prefs" | grep -q pendingWidget'
 check "Swiping from the left edge previews the previous activity with swipe progress and cancels on reversal" 'echo "$preview" | grep -q BackNavigationController && ! echo "$preview" | grep -q "uchikado picker" && echo "$cancelled" | grep -q deskclock && edge_check native'
 check "Taps on Home and Clock leave the picker closed" '[ -z "$tapped_window" ] && echo "$empty_home" | grep -q uchikado.Launcher && echo "$clock_body" | grep -q deskclock.DeskClock'
 check "Holding still and releasing leaves the picker closed" '[ -z "$held_still" ] && echo "$after_hold_focus" | grep -q deskclock.DeskClock'
-check "A tap on an occupied Home cell beneath the handle opens its app" 'echo "$edge_app" | grep -q com.google.android.gm'
-check "A tap beneath the handle opens Clock’s menu" 'echo "$menu_open" | grep -q PopupWindow && echo "$inside" | grep -q deskclock.settings.SettingsActivity'
+check "Tapping a Home icon at the right edge opens its app" 'echo "$edge_app" | grep -q com.google.android.gm'
+check "Tapping the right edge in Clock opens its menu" 'echo "$menu_open" | grep -q PopupWindow && echo "$inside" | grep -q deskclock.settings.SettingsActivity'
 check "Inside Clock, Settings follows the swipe, reverses and returns to Clock on release" 'echo "$inside" | grep -q deskclock.settings.SettingsActivity && echo "$returned" | grep -q deskclock.DeskClock && edge_check activity'
 check "Releasing a swipe from the left edge leaves Clock" 'echo "$committed" | grep -q Window && ! echo "$committed" | grep -qE "deskclock|uchikado picker"'
 check "Sliding up from the rim opens recent apps" '[ -n "$picker" ] && echo "$log" | grep -qE "edge: [1-9]"'
 check "Hovered icons lift out of their cells and return when the selection changes" 'edge_check hover'
-check "Edge handle: letting go on a home screen app switches to it" 'echo "$picked" | grep -qE "calendar|gms"'
-check "Edge handle: a very short pull straight in does nothing" 'echo "$nudged" | grep -qE "calendar|gms"'
+check "Edge swipe: letting go on a home screen app switches to it" 'echo "$picked" | grep -qE "calendar|gms"'
+check "Edge swipe: a very short pull straight in does nothing" 'echo "$nudged" | grep -qE "calendar|gms"'
 check "Pulling blurs both sides of Calendar" 'edge_check pull'
 check "Without system blur, Home icons blur and return to focus on dismissal" 'edge_check home'
 check "The open picker responds when system blur turns on and off" 'edge_check change'
 check "Reopening the picker preserves the tint over Calendar" 'echo "$reopened" | grep -q "uchikado picker" && edge_check reopen'
 check "Back and Home stay at the right edge at the original swipe height" 'edge_check anchor'
 check "Edge and Android both tick after 16 dp and cancel on a 32 dp reversal" '[ "$edge_ticks" = yes ] && [ "$native_ticks" = yes ]'
-check "Edge handle: a pull straight in is back" 'echo "$log" | grep -qx "edge: back" && echo "$pulled" | grep -q deskclock'
-check "Edge handle: a long pull straight in is home" 'echo "$log" | grep -qx "edge: home" && echo "$homed" | grep -q uchikado.Launcher'
+check "Edge swipe: a pull straight in is back" 'echo "$log" | grep -qx "edge: back" && echo "$pulled" | grep -q deskclock'
+check "Edge swipe: a long pull straight in is home" 'echo "$log" | grep -qx "edge: home" && echo "$homed" | grep -q uchikado.Launcher'
 check "Sliding up and releasing on a recent app switches to it" 'echo "$switched" | grep -q documentsui'
-check "Edge handle: Back works near the bottom of the screen" '[ -n "$bottom_picker" ] && ! echo "$went_back" | grep -qE "deskclock|uchikado picker"'
+check "Edge swipe: Back works near the bottom of the screen" '[ -n "$bottom_picker" ] && ! echo "$went_back" | grep -qE "deskclock|uchikado picker"'
 check "After unfolding, Clock appears and opens at its new position" 'echo "$unfolded_picker" | grep -q "uchikado picker" && echo "$unfolded_pick" | grep -q deskclock.DeskClock && edge_check unfold'
 check "All three videos recorded" '[ -s "$OUT/unfolded.mp4" ] && [ -s "$OUT/folded.mp4" ] && [ -s "$OUT/edge.mp4" ]'
 
@@ -474,11 +489,12 @@ pre{background:#181c2a;border:1px solid var(--line);border-radius:12px;padding:1
 <h2>Home layout</h2>
 <div class="row">$(fig drag "Drag:" "the target cell lights up; while dragging there is a page more.")$(fig folded-drag "At the edge:" "the pages turn and a new one appears.")$(fig half-open-home "Half open:" "still two pages, like a book.")</div>
 <h2>Widgets</h2>
-<div class="row">$(fig widget-picker "Search" "Find an app or widget and check its size.")$(fig widget "Add" "Hold an empty spot to add a widget. Hold the widget to remove it.")$(fig widget-fit "Available space" "Chrome search is too wide beside the clock, so it goes below it.")</div>
-<h2>Edge handle</h2>
+<div class="row">$(fig widget-picker "Search" "Find an app or widget and check its size.")$(fig widget "Add" "Hold an empty spot to add a widget.")$(fig widget-fit "Available space" "Chrome search is too wide beside the clock, so it goes below it.")</div>
+<div class="row">$(fig widget-shift "Move" "Hold a widget and drag it to a new spot.")$(fig widget-blocked "Occupied" "A red outline means the widget will return to its original spot.")$(fig widget-drag "Change pages" "Move across the hinge or hold at the screen edge to turn the page.")</div>
+<h2>Edge swipes</h2>
 <p>Only a swipe opens the picker. Taps go to the app underneath. Swipe in for the picker’s Back and Home controls. Slide up or down to switch apps. Swipe from the left for Android’s live preview.</p>
 <div class="row four">
-<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge handle</b> Scrub Android’s Back animation, switch apps and see how the picker responds to system blur.</figcaption></figure>
+<figure><video src="edge.mp4" controls muted autoplay loop playsinline></video><figcaption><b>Edge swipes</b> Scrub Android’s Back animation, switch apps and see how the picker responds to system blur.</figcaption></figure>
 $(fig edge-near "Left edge" "Android starts revealing the previous activity.")$(fig edge-far "Keep pulling" "Clock moves with the swipe. Reverse to cancel.")
 $(fig edge-settings-near "Inside Clock" "Begin swiping back from Settings.")$(fig edge-settings-far "Pull farther" "The clock shows through on the left.")$(fig edge-settings-restored "Reverse" "Settings returns to full size.")
 $(fig edge-top-rim "Upper right" "Pull left from the bezel to see Home apps below.")$(fig edge-bottom-rim "Lower right" "Pull left from the bezel to see recent apps above.")

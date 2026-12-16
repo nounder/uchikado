@@ -10,19 +10,20 @@ A minimal Android home screen for phones and foldables, built from the command l
 
 - **Home**: pages of apps, two side by side when unfolded. Hold an empty spot for its settings.
 - **Widgets**. Hold an empty spot and choose *Add widget*, or hold an app and choose *Widgets*. Search by app or widget name. Sizes are in grid cells. Hold a widget and choose *Remove from home* to remove it.
+- **Move a widget**. Hold it until the menu appears, then drag without lifting your finger. A white outline shows where it will land. Red means the space is occupied and releasing will leave it where it was. Drag across the hinge or pause at the screen edge to change pages.
 - **Placement**. Widgets go as close as possible to where you pressed. If there’s no room on that page, Uchikado tries the other home pages. Widgets that don’t fit on any page are dimmed.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
-- **Edge handle**. Swipe in anywhere along the right edge. The invisible handle is 22 dp wide and as tall as the screen. Only a swipe opens the picker. Short taps go through to the app underneath. Holding still and releasing does nothing. Android still reserves touches on its system bars.
-- **Switch apps**. Slide up from the handle for recent apps or down for the first home page. Release on an icon to switch apps. The picker follows the right edge while you swipe. If Android cancels the gesture during a screen change, swipe again.
-- **Picker Back and Home**. Pull straight left from anywhere on the handle. Release when the arrow appears for Back or pull farther until it becomes a house for Home.
+- **Edge swipes**. Swipe from the right edge to show the picker. On Home, taps and long presses work all the way to the edge. Holding an app or widget starts its usual menu and drag gesture.
+- **Switch apps**. Slide up from the right edge for recent apps or down for the first home page. Release on an icon to switch apps. The picker follows the right edge while you swipe. If Android cancels the gesture during a screen change, swipe again.
+- **Picker Back and Home**. Pull straight left from the right edge. Release when the arrow appears for Back or pull farther until it becomes a house for Home.
 - **Predictive Back** works from the left edge. In supported apps you can preview the previous screen, ease back to cancel, or release to go back.
 
 Android needs the original swipe to animate another app. The *Uchikado back* accessibility service handles Back, Home and short taps on the edge. It receives no accessibility events and has no screenshot or window-content access.
 
-Android sends the initial touch to the handle. For a short, single-finger tap, Uchikado briefly stops intercepting touches and asks Android to repeat the tap once at the same screen position. This adds a small delay. A control can move before the tap arrives, and some apps may ignore simulated taps. Turning off the service also hides the handle so it cannot block buttons.
+Home detects swipes directly, with no separate window along the edge. Over other apps, a transparent 22 dp touch area detects swipes. For short taps there, the accessibility service asks Android to repeat the tap once at the same position. This adds a small delay and some apps may ignore the tap. Disabling the service turns off edge swipes.
 
-The handle also needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Apps that hide overlays, like Settings and Files, show no handle.
+The picker needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Android reserves its system bars, and apps like Settings and Files can hide overlays.
 
 Uchikado requests visibility of all installed packages so it can load widgets from apps without a launcher icon, including the system Battery widget.
 

@@ -30,7 +30,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Process;
-import android.os.SystemClock;
 import android.os.UserHandle;
 import android.text.Editable;
 import android.text.InputType;
@@ -54,7 +53,7 @@ import java.util.*;
  * Swipe up: search all apps, keyboard open. Dismissing the keyboard goes back home. Swipe down: the notifications.
  * Foldables: detected by their hinge sensor, which also gives the posture (folded, half open, open).
  * Hold an app: its app actions (shortcuts), add to / remove from home, uninstall. Hold and move: drag it.
- * Hold an empty spot: add a widget, toggle app names or the edge handle. Hold a widget to remove it.
+ * Hold an empty spot: add a widget, toggle app names or edge swipes. Hold a widget to move or remove it.
  */
 @SuppressWarnings("deprecation")
 public class Launcher extends Activity {
@@ -83,7 +82,7 @@ public class Launcher extends Activity {
     boolean searching, imeShown, dragging;
     boolean names;        // app names under the home icons: off unless turned on
     float shown, downX, downY;
-    String held;          // app being held (popup open) or dragged
+    String held;          // app or widget being held (popup open) or dragged
     int heldFrom;         // its home slot, -1 if it comes from search
     int iconSize, slop;
     SensorManager sensors;
@@ -202,6 +201,7 @@ public class Launcher extends Activity {
         panel.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
 
         root = new FrameLayout(this);
+        root.addOnLayoutChangeListener((v, x, y, r, b, ox, oy, or, ob) -> edge.updateHomeEdge());
         root.addView(home = new Home());
         root.addView(panel);
         root.addView(anchor = new View(this), new FrameLayout.LayoutParams(iconSize, iconSize));
@@ -257,11 +257,15 @@ public class Launcher extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (hinge != null) sensors.registerListener(hingeMoved, hinge, SensorManager.SENSOR_DELAY_NORMAL);
+        edge.onHome = true;
         edge.update();   // the permission may have just been given
     }
 
     @Override protected void onPause() {   // an app was opened: come back to the home screen
         super.onPause();
+        if (dragging) finishDrag(false);
+        edge.onHome = false;
+        edge.update();
         sensors.unregisterListener(hingeMoved);
         search(false);
     }
@@ -271,29 +275,35 @@ public class Launcher extends Activity {
         return hinge == null ? "not foldable" : hingeAngle < 30 ? "folded" : hingeAngle < 150 ? "half open" : "open";
     }
 
-    /** Hold and move: the held app follows the finger until it is dropped on a home cell. */
+    /** Hold and move: take over the gesture from Home, a widget or the search grid. */
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
         boolean end = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
         if (action == MotionEvent.ACTION_DOWN) { downX = e.getRawX(); downY = e.getRawY(); }
+        if (edge.homeTouch(e)) return true;
         if (held != null && !dragging && action == MotionEvent.ACTION_MOVE
                 && Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > 2 * slop) {
             dragging = true;
             if (menu != null) menu.dismiss();
             search(false);
             if (heldFrom < 0) heldFrom = slots.indexOf(held);   // already on home: move it
-            MotionEvent cancel = MotionEvent.obtain(e);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            super.dispatchTouchEvent(cancel);
-            cancel.recycle();
+            cancelTouch(e);
+            home.startDrag();
         }
         if (dragging) {
-            home.dragTo(e.getRawX(), e.getRawY());
-            if (end) drop();
+            if (action != MotionEvent.ACTION_CANCEL) home.dragTo(e.getRawX(), e.getRawY());
+            if (end) finishDrag(action == MotionEvent.ACTION_UP);
             return true;
         }
         if (end) held = null;   // released without moving: the popup stays
         return super.dispatchTouchEvent(e);
+    }
+
+    void cancelTouch(MotionEvent e) {
+        MotionEvent cancel = MotionEvent.obtain(e);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
     }
 
     void search(boolean on) {
@@ -420,7 +430,7 @@ public class Launcher extends Activity {
             home.invalidate();
             return true;
         });
-        menu.getMenu().add("Edge handle").setCheckable(true).setChecked(edge.shown())
+        menu.getMenu().add("Edge swipes").setCheckable(true).setChecked(edge.enabled)
                 .setOnMenuItemClickListener(i -> { edge.toggle(); return true; });
         menu.setOnDismissListener(p -> menu = null);
         menu.show();
@@ -482,6 +492,11 @@ public class Launcher extends Activity {
 
     void removeWidget(int id) {
         String key = "widget:" + id;
+        if (key.equals(held)) {
+            if (dragging) finishDrag(false);
+            else held = null;
+            if (menu != null) menu.dismiss();
+        }
         AppWidgetHostView view = widgets.remove(key);
         if (view == null) return;
         home.removeView(view);
@@ -490,15 +505,24 @@ public class Launcher extends Activity {
         home.snapTo(Math.round(home.scroll / home.panes) * home.panes);
     }
 
-    void drop() {
+    void dropApp() {
         int to = home.slotAt(home.dragX, home.dragY);
         App there = appAt(to);
         if (to >= 0 && to != heldFrom && widgetAt(to) == null) {
             if (heldFrom >= 0) put(heldFrom, there == null ? "" : there.key);   // swap
             put(there == null || heldFrom >= 0 ? to : firstFree(to / PER * PER), held);
         }
+    }
+
+    void finishDrag(boolean drop) {
+        home.setDragEdge(0);
+        if (home.dragWidget != null) {
+            if (drop) home.dropWidget();
+            home.dragWidget = null;
+        } else if (drop) dropApp();
         dragging = false;
         held = null;
+        home.invalidate();
         home.snapTo(Math.round(home.scroll / home.panes) * home.panes);
     }
 
@@ -568,7 +592,10 @@ public class Launcher extends Activity {
         float pw, cw, ch;      // page, cell width and cell height
         float scroll;          // index of the rightmost visible page
         float x0, y0, scroll0, dragX, dragY;
-        long flipped;
+        AppWidgetHostView dragWidget;
+        Size dragSize;
+        float grabX, grabY;
+        int dragEdge;
         ValueAnimator snap;
         final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -579,6 +606,8 @@ public class Launcher extends Activity {
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             AppWidgetHostView widget = widgetAt(s);
             if (widget != null) {
+                held = slots.get(s);
+                heldFrom = slots.indexOf(held);
                 menu = new PopupMenu(Launcher.this, widget);
                 menu.getMenu().add("Remove from home").setOnMenuItemClickListener(i -> {
                     int id = widget.getAppWidgetId();
@@ -611,6 +640,8 @@ public class Launcher extends Activity {
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            if (dragging) finishDrag(false);
+            if (snap != null) snap.cancel();
             // Two pages side by side on a big screen: an unfolded foldable (or a tablet). Folding moves us to the
             // cover screen, a new, narrower size: the window size is what tells which screen we are on.
             panes = w >= dp(600) && h >= dp(500) ? 2 : 1;
@@ -618,17 +649,23 @@ public class Launcher extends Activity {
             pw = (float) w / panes;
             cw = pw / COLS;
             ch = (h - dp(40)) / (float) ROWS;              // room for the dots
-            scroll = (int) scroll / panes * panes;
+            scroll = Math.min((int) scroll / panes * panes, pages() - panes);
             if (picker != null) picker.notifyDataSetChanged();
         }
 
-        // Only widgets are child views. Their first and last slots are the corners of their rectangle.
+        // The saved corners determine the actual footprint, even after a screen size change.
+        Size footprint(int start) {
+            int end = slots.lastIndexOf(slots.get(start));
+            return new Size(end % COLS - start % COLS + 1, end / COLS - start / COLS + 1);
+        }
+
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             float density = getResources().getDisplayMetrics().density;
             widgets.forEach((key, view) -> {
-                int start = slots.indexOf(key), end = slots.lastIndexOf(key);
-                int w = Math.round((end % COLS - start % COLS + 1) * cw);
-                int h = Math.round((end / COLS - start / COLS + 1) * ch);
+                int start = slots.indexOf(key);
+                Size size = footprint(start);
+                int w = Math.round(size.getWidth() * cw);
+                int h = Math.round(size.getHeight() * ch);
                 if (w != view.getWidth() || h != view.getHeight())
                     view.updateAppWidgetSize(new Bundle(), List.of(new SizeF(w / density, h / density)));
                 view.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
@@ -648,10 +685,19 @@ public class Launcher extends Activity {
                     span(info.targetCellHeight, info.minHeight, ch, ROWS));
         }
 
-        boolean widgetFits(int start, Size size) {
-            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++)
-                if (occupied(start + y * COLS + x)) return false;
+        boolean widgetFits(int start, Size size, String moving) {
+            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++) {
+                int s = start + y * COLS + x;
+                if (occupied(s) && !keyAt(s).equals(moving)) return false;
+            }
             return true;
+        }
+
+        void writeWidget(String key, int start, Size size) {
+            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++)
+                setSlot(start + y * COLS + x, key);
+            saveSlots();
+            requestLayout();
         }
 
         // Prefer the nearest free rectangle on the pressed page, then try the other home pages.
@@ -665,7 +711,7 @@ public class Launcher extends Activity {
                 for (int y = 0; y <= maxY; y++) for (int x = 0; x <= maxX; x++) {
                     int d = Math.abs(x - col) + Math.abs(y - row);
                     int start = first + y * COLS + x;
-                    if (d >= distance || !widgetFits(start, size)) continue;
+                    if (d >= distance || !widgetFits(start, size, null)) continue;
                     if (d == 0) return start;
                     best = start;
                     distance = d;
@@ -683,9 +729,7 @@ public class Launcher extends Activity {
                 host.deleteAppWidgetId(id);
                 return;
             }
-            for (int y = 0; y < size.getHeight(); y++) for (int x = 0; x < size.getWidth(); x++)
-                setSlot(start + y * COLS + x, "widget:" + id);
-            saveSlots();
+            writeWidget("widget:" + id, start, size);
             showWidget(id, info);
             int page = start / PER / panes * panes;
             if (page != scroll) snapTo(page);
@@ -703,20 +747,38 @@ public class Launcher extends Activity {
         float cellY(int s) { return s % PER / COLS * ch; }
 
         int slotAt(float x, float y) {
-            int page = (int) Math.floor(panes + scroll - x / pw), row = (int) (y / ch);
+            if (x < 0 || x >= getWidth() || y < 0 || y >= ROWS * ch) return -1;
+            int page = (int) Math.ceil(panes + scroll - x / pw) - 1, row = (int) (y / ch);
             int col = Math.min(COLS - 1, (int) ((x - pageX(page)) / cw));
-            return page < 0 || y < 0 || row >= ROWS ? -1 : page * PER + row * COLS + col;
+            return page < 0 || page >= pages() ? -1 : page * PER + row * COLS + col;
         }
 
         @Override protected void dispatchDraw(Canvas c) {
-            for (AppWidgetHostView view : widgets.values()) view.setTranslationX(scroll * pw);
-            super.dispatchDraw(c);
             int first = (int) Math.max(0, scroll);
             for (int s = first * PER; s < (first + panes + 1) * PER; s++) {
                 App a = appAt(s);
                 if (a != null && !(dragging && s == heldFrom)) drawApp(c, a, cellX(s) + cw / 2, cellY(s) + ch / 2);
             }
-            if (dragging) {
+            for (AppWidgetHostView view : widgets.values()) {
+                boolean moving = view == dragWidget;
+                view.setTranslationX(moving ? dragX - grabX - view.getLeft() : scroll * pw);
+                view.setTranslationY(moving ? dragY - grabY - view.getTop() : 0);
+                view.setAlpha(moving ? .82f : 1f);
+            }
+            super.dispatchDraw(c);
+            if (dragWidget != null) {
+                int t = widgetTarget();
+                if (t >= 0) {
+                    float x = cellX(t), y = cellY(t);
+                    paint.setColor(widgetFits(t, dragSize, held) ? Color.WHITE : 0xffff6868);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp(2));
+                    c.drawRoundRect(x + dp(2), y + dp(2), x + dragSize.getWidth() * cw - dp(2),
+                            y + dragSize.getHeight() * ch - dp(2), dp(16), dp(16), paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(Color.WHITE);
+                }
+            } else if (dragging) {
                 int t = slotAt(dragX, dragY);
                 paint.setAlpha(40);
                 if (t >= 0 && widgetAt(t) == null) c.drawRoundRect(cellX(t), cellY(t), cellX(t) + cw, cellY(t) + ch, dp(16), dp(16), paint);
@@ -772,7 +834,7 @@ public class Launcher extends Activity {
                     }
                     if (mode == 1) {
                         // pulled right: the pages on the left come in. Never past the first or last: with one
-                        // page (or pair) it stays still, no bounce. Dragging an app adds a page to go to
+                        // page (or pair) it stays still, no bounce. Dragging adds a page to go to
                         scroll = Math.max(0, Math.min(pages() - panes, scroll0 + (x - x0) / pw));
                         invalidate();
                     }
@@ -804,16 +866,57 @@ public class Launcher extends Activity {
             snap.start();
         }
 
+        void startDrag() {
+            dragWidget = widgets.get(held);
+            if (dragWidget == null) return;
+            dragSize = footprint(heldFrom);
+            grabX = x0 - cellX(heldFrom);
+            grabY = y0 - cellY(heldFrom);
+            dragWidget.bringToFront();
+        }
+
+        // Snap the top left to the grid, keeping the entire widget on the page under the finger.
+        int widgetTarget() {
+            int slot = slotAt(dragX, dragY);
+            if (slot < 0) return -1;
+            int page = slot / PER;
+            int col = Math.round((dragX - grabX - pageX(page)) / cw);
+            int row = Math.round((dragY - grabY) / ch);
+            col = Math.max(0, Math.min(COLS - dragSize.getWidth(), col));
+            row = Math.max(0, Math.min(ROWS - dragSize.getHeight(), row));
+            return page * PER + row * COLS + col;
+        }
+
+        void dropWidget() {
+            int to = widgetTarget();
+            if (to < 0 || to == heldFrom || !widgetFits(to, dragSize, held)) return;
+            Collections.replaceAll(slots, held, "");
+            writeWidget(held, to, dragSize);
+        }
+
+        // Keep turning pages while the finger rests at the edge, even without more MOVE events.
+        final Runnable turnPage = new Runnable() {
+            @Override public void run() {
+                int page = Math.round(scroll / panes) * panes + dragEdge * panes;
+                if (page < 0 || page > pages() - panes) return;
+                snapTo(page);
+                postDelayed(this, 700);
+            }
+        };
+
+        void setDragEdge(int edge) {
+            if (dragEdge == edge) return;
+            dragEdge = edge;
+            removeCallbacks(turnPage);
+            if (edge != 0) postDelayed(turnPage, 500);
+        }
+
         void dragTo(float rawX, float rawY) {
             int[] at = new int[2];
             getLocationOnScreen(at);
             dragX = rawX - at[0];
             dragY = rawY - at[1];
-            boolean left = dragX < cw / 3, right = dragX > getWidth() - cw / 3;
-            if ((left || right) && SystemClock.uptimeMillis() - flipped > 700) {   // hold at an edge to change page
-                flipped = SystemClock.uptimeMillis();
-                snapTo(Math.round(scroll / panes) * panes + (left ? panes : -panes));   // the next pages are on the left
-            }
+            setDragEdge(dragX < cw / 3 ? 1 : dragX > getWidth() - cw / 3 ? -1 : 0);
             invalidate();
         }
     }
