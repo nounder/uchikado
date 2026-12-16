@@ -3,7 +3,7 @@ import java.io.File;
 import java.io.IOException;
 import javax.imageio.ImageIO;
 
-/** Check the rendered picker on the demo's 540 × 1046 cover screenshots. */
+/** Check the rendered picker on the demo's half-size screenshots. */
 class EdgeCheck {
     // Sharp details produce a large change between adjacent pixels, even under a dark tint.
     static int contrast(BufferedImage image, int cx, int cy) {
@@ -93,6 +93,10 @@ class EdgeCheck {
             if (contrast(upper, 493, 157, 10) < 60 || contrast(upper, 493, 251) < 60
                     || contrast(lower, 493, 889, 10) < 60 || contrast(lower, 493, 795) < 60)
                 throw new AssertionError("Missing picker at the upper or lower edge");
+        } else if (args[1].equals("unfold")) {
+            BufferedImage unfolded = ImageIO.read(new File(path + "unfolded.png"));
+            if (contrast(unfolded, 983, 417) < 60 || contrast(unfolded, 419, 461) > 15)
+                throw new AssertionError("Clock did not move from the cover to the inner display's right edge");
         } else if (args[1].equals("anchor")) {
             // All three gestures end at y=523, but the second starts 49 pixels higher.
             if (contrast(ImageIO.read(new File(path + "peek.png")), 493, 523, 10) < 60
@@ -106,13 +110,6 @@ class EdgeCheck {
             int left = contrast(pull, 42, 96), right = contrast(pull, 497, 96);
             if (left > 20 || right > 15 || contrast(peek, 42, 96) < 60 || contrast(peek, 497, 96) < 60)
                 throw new AssertionError("Calendar contrast, left " + left + ", right " + right);
-        } else {
-            // The plus inside Clock's add button comes back into focus during predictive Back.
-            int open = contrast(ImageIO.read(new File(path + "tap.png")), 270, 826);
-            int partial = contrast(ImageIO.read(new File(path + "dismiss.png")), 270, 826);
-            int restored = contrast(ImageIO.read(new File(path + "restored.png")), 270, 826);
-            if (partial < open + 20 || Math.abs(restored - open) > 5)
-                throw new AssertionError("Clock contrast " + open + " → " + partial + " → " + restored);
-        }
+        } else throw new IllegalArgumentException(args[1]);
     }
 }

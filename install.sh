@@ -26,7 +26,7 @@ $adb shell appops set app.uchikado SYSTEM_ALERT_WINDOW allow
 $adb shell appops set app.uchikado GET_USAGE_STATS allow
 $adb shell pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS
 $adb shell pm grant app.uchikado android.permission.DUMP
-# its back (pull straight in): the "Uchikado back" accessibility service, added to any already on
+# Add the "Uchikado back" accessibility service for Back, Home and short taps under the handle.
 back=app.uchikado/app.uchikado.Back
 on=$($adb shell settings get secure enabled_accessibility_services | tr -d '\r')
 case "$on" in

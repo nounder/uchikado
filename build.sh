@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds build/uchikado.apk from AndroidManifest.xml and src/*.java
+# Builds build/uchikado.apk from AndroidManifest.xml, res/ and src/*.java
 set -eu
 cd "$(dirname "$0")"
 ./setup.sh
@@ -8,8 +8,9 @@ J=${JAVA_HOME:-$PWD/$T/jdk}
 [ -d "$J/Contents/Home" ] && J=$J/Contents/Home   # macOS JDK layout
 rm -rf build && mkdir -p build/classes
 
-# 1. manifest -> binary manifest in a new, unsigned APK (there are no resources). DEBUGGABLE=1 lets demo.sh seed data
-$T/aapt2 link ${DEBUGGABLE:+--debug-mode} --manifest AndroidManifest.xml -I $T/android.jar -o build/app.apk
+# 1. Compile resources and link the manifest into an unsigned APK. DEBUGGABLE=1 lets demo.sh seed data
+$T/aapt2 compile --dir res -o build/res.zip
+$T/aapt2 link ${DEBUGGABLE:+--debug-mode} --manifest AndroidManifest.xml -I $T/android.jar -o build/app.apk build/res.zip
 # 2. Java -> .class -> classes.dex, added to the APK
 "$J/bin/javac" --release 17 -cp $T/android.jar -d build/classes src/*.java
 "$J/bin/java" -cp $T/r8.jar com.android.tools.r8.D8 --release --min-api 31 --lib $T/android.jar \

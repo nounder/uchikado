@@ -139,6 +139,7 @@ public class Launcher extends Activity {
         sensors = getSystemService(SensorManager.class);
         hinge = sensors.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE);
         edge = new Edge(this);
+        Back.edge = edge;
 
         Window w = getWindow();   // draw edge to edge, over the wallpaper
         w.setDecorFitsSystemWindows(false);
@@ -239,6 +240,7 @@ public class Launcher extends Activity {
     @Override protected void onDestroy() {
         if (picker != null) picker.dialog.dismiss();
         la.unregisterCallback(appsChanged);
+        if (Back.edge == edge) Back.edge = null;
         edge.remove();
         super.onDestroy();
     }

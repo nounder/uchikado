@@ -13,12 +13,16 @@ A minimal Android home screen for phones and foldables, built from the command l
 - **Placement**. Widgets go as close as possible to where you pressed. If there’s no room on that page, Uchikado tries the other home pages. Widgets that don’t fit on any page are dimmed.
 - **Swipe up**: search all apps. **Swipe down**: notifications.
 - **Hold an app**: its actions, add to or remove from home, uninstall. Hold and move: drag it.
-- **Edge handle**. Swipe in anywhere along the right edge. The invisible handle is fixed, 8 dp wide and as tall as the screen. Android still reserves touches on its system bars.
-- **Switch apps**. Slide up from the handle for recent apps or down for the first home page. Release on an icon to switch apps. Tap the handle to keep the picker open.
+- **Edge handle**. Swipe in anywhere along the right edge. The invisible handle is 22 dp wide and as tall as the screen. Only a swipe opens the picker. Short taps go through to the app underneath. Holding still and releasing does nothing. Android still reserves touches on its system bars.
+- **Switch apps**. Slide up from the handle for recent apps or down for the first home page. Release on an icon to switch apps. The picker follows the right edge while you swipe. If Android cancels the gesture during a screen change, swipe again.
 - **Picker Back and Home**. Pull straight left from anywhere on the handle. Release when the arrow appears for Back or pull farther until it becomes a house for Home.
-- **Predictive Back** works from the left edge. In supported apps you can preview the previous screen, ease back to cancel, or release to go back. On Android 14 and later, swiping Back on a tap-open picker also lets you peek behind it.
+- **Predictive Back** works from the left edge. In supported apps you can preview the previous screen, ease back to cancel, or release to go back.
 
-Android needs the original swipe to animate another app. The picker’s own Back and Home actions run on release through the *Uchikado back* accessibility service. Uchikado uses that service only for those two actions. It has no screenshot or window-content access. The handle also needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Apps that hide overlays, like Settings and Files, show no handle.
+Android needs the original swipe to animate another app. The *Uchikado back* accessibility service handles Back, Home and short taps on the edge. It receives no accessibility events and has no screenshot or window-content access.
+
+Android sends the initial touch to the handle. For a short, single-finger tap, Uchikado briefly stops intercepting touches and asks Android to repeat the tap once at the same screen position. This adds a small delay. A control can move before the tap arrives, and some apps may ignore simulated taps. Turning off the service also hides the handle so it cannot block buttons.
+
+The handle also needs *Display over other apps* and two permissions only adb can grant to read recent apps. `install.sh` enables those and the Back service. Apps that hide overlays, like Settings and Files, show no handle.
 
 Uchikado requests visibility of all installed packages so it can load widgets from apps without a launcher icon, including the system Battery widget.
 
