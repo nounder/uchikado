@@ -76,21 +76,21 @@ allow "recent apps in the picker: Settings > Apps > Special access > Usage acces
   appops set app.uchikado GET_USAGE_STATS allow
 allow "recent apps in the picker (adb only)" pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS
 allow "recent apps in the picker (adb only)" pm grant app.uchikado android.permission.DUMP
-# The picker's media controls: Android lists what plays only for a notification listener. Uchikado's gets none
+# The picker's media controls: Android lists what plays only for a notification listener. Match sessions to notifications
 allow "media controls in the picker: Settings > Apps > Special access > Notification access > Uchikado media" \
-  cmd notification allow_listener app.uchikado/app.uchikado.Media
+  cmd notification allow_listener app.uchikado/app.uchikado.MediaNotifications
 # Switching where media plays, as the notifications do: only adb can allow it
 allow "audio outputs in the picker (adb only)" appops set app.uchikado MEDIA_ROUTING_CONTROL allow
-# Add the "Uchikado back" accessibility service for Back, Home and short taps under the handle.
+# Add the "Uchikado" accessibility service for Back, Home and short taps under the handle.
 on=$(services)
 case "$on" in
   *"$back"*) ;;
-  null | "") allow "Back and Home: Settings > Accessibility > Uchikado back" \
+  null | "") allow "Back and Home: Settings > Accessibility > Uchikado" \
     "settings put secure enabled_accessibility_services $(quote_remote "$back")" ;;
-  *) allow "Back and Home: Settings > Accessibility > Uchikado back" \
+  *) allow "Back and Home: Settings > Accessibility > Uchikado" \
     "settings put secure enabled_accessibility_services $(quote_remote "$on:$back")" ;;
 esac
-allow "Back and Home: Settings > Accessibility > Uchikado back" settings put secure accessibility_enabled 1
+allow "Back and Home: Settings > Accessibility > Uchikado" settings put secure accessibility_enabled 1
 run_adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null
 if [ -n "$blocked" ]; then
   cat <<EOF

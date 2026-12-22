@@ -37,7 +37,7 @@
         <!-- Back, Home and single taps under the handle, and the windows of the handle and the picker: accessibility
              overlays, so Android posts no "displaying over other apps" notification. No events, screenshots or
              window content. -->
-        <service android:name=".Back" android:exported="true" android:label="Uchikado back"
+        <service android:name=".Back" android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -45,14 +45,14 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/edge_actions" />
         </service>
         <!-- The picker's media controls. Android lists the apps' media sessions only for a notification listener:
-             allowed by adb (install.sh). Every type of notification is turned off for it, and it reads none. -->
-        <service android:name=".Media" android:exported="true" android:label="Uchikado media"
+             allowed by adb (install.sh). Only keys and media session tokens are kept. -->
+        <service android:name=".MediaNotifications" android:exported="true" android:label="Uchikado media"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
             <meta-data android:name="android.service.notification.disabled_filter_types"
-                android:value="conversations|alerting|silent|ongoing" />
+                android:value="conversations" />
         </service>
     </application>
 </manifest>

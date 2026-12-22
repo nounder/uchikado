@@ -75,6 +75,7 @@ public class Launcher extends Activity {
     SharedPreferences prefs;
     FrameLayout root;
     Home home;
+    TextView notice;      // over the page dots: edge swipes need their service turned on
     LinearLayout panel;   // search mode: query + results
     EditText query;
     GridView grid;
@@ -241,9 +242,25 @@ public class Launcher extends Activity {
         panel.addView(query, lp);
         panel.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        notice = new TextView(this);
+        notice.setText("Edge swipes are off. Tap to turn on “Uchikado”");
+        notice.setTextColor(Color.WHITE);
+        notice.setTextSize(14);
+        notice.setSingleLine();
+        notice.setEllipsize(TextUtils.TruncateAt.END);
+        notice.setGravity(Gravity.CENTER);
+        notice.setPadding(dp(20), 0, dp(20), 0);
+        GradientDrawable dark = new GradientDrawable();
+        dark.setColor(0xE6202124);
+        dark.setCornerRadius(dp(20));
+        notice.setBackground(dark);
+        notice.setVisibility(View.GONE);
+        notice.setOnClickListener(v -> edge.openServices());
+
         root = new FrameLayout(this);
         root.addOnLayoutChangeListener((v, x, y, r, b, ox, oy, or, ob) -> edge.updateHomeEdge());
         root.addView(home = new Home());
+        root.addView(notice, new FrameLayout.LayoutParams(-2, dp(40), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         root.addView(panel);
         root.addView(anchor = new View(this), new FrameLayout.LayoutParams(iconSize, iconSize));
         root.setOnApplyWindowInsetsListener((v, in) -> {
@@ -402,6 +419,7 @@ public class Launcher extends Activity {
             shown = (float) a.getAnimatedValue();
             panel.setAlpha(shown);
             home.setAlpha(1 - shown);
+            notice.setAlpha(1 - shown);
             root.setBackgroundColor(Color.argb((int) (shown * 170), 0, 0, 0));
             if (shown == 0 && !searching) panel.setVisibility(View.GONE);
         });
@@ -522,7 +540,7 @@ public class Launcher extends Activity {
             home.invalidate();
             return true;
         });
-        menu.getMenu().add("Edge swipes").setCheckable(true).setChecked(edge.enabled)
+        menu.getMenu().add("Edge swipes").setCheckable(true).setChecked(edge.wanted())
                 .setOnMenuItemClickListener(i -> { edge.toggle(); return true; });
         menu.setOnDismissListener(p -> menu = null);
         menu.show();

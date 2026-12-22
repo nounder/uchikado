@@ -3,6 +3,9 @@ package app.uchikado.demo;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.app.UiAutomation;
@@ -69,10 +72,11 @@ import org.w3c.dom.NodeList;
  *   DEMO_ERROR: ...                                      the run broke off
  *   DEMO_RESULT:PASS | DEMO_RESULT:FAIL                  the last line
  * Shell commands run as the shell user through UiAutomation, touches and keys are injected in-process, and
- * accessibility services stay connected (Uchikado back is one).
+ * accessibility services stay connected (Uchikado's is one).
  */
 public final class DemoDevice extends Instrumentation {
     static final String BACK = "app.uchikado/app.uchikado.Back";
+    static final List<String> NOTICE = List.of("Edge swipes are off. Tap to turn on “Uchikado”");
     static final String CLOCK = "com.google.android.deskclock/com.android.deskclock.DeskClock";
     static final String IN = "4619827259835644672", CO = "4619827551948147201";   // display ids: inside, cover screen
     static final String ACK = "uchikado_ack";
@@ -279,7 +283,7 @@ public final class DemoDevice extends Instrumentation {
         sh("appops set app.uchikado GET_USAGE_STATS allow\n"           // Android's recent apps: all three
                 + "pm grant app.uchikado android.permission.PACKAGE_USAGE_STATS\n"
                 + "pm grant app.uchikado android.permission.DUMP\n"
-                + "cmd notification allow_listener app.uchikado/app.uchikado.Media\n"   // what plays
+                + "cmd notification allow_listener app.uchikado/app.uchikado.MediaNotifications\n"   // what plays
                 + "appops set app.uchikado MEDIA_ROUTING_CONTROL allow");                 // and where
         enableBack();                                                  // Back, Home and edge taps
         sh("cmd package set-home-activity app.uchikado/.Launcher\nlogcat -c");
@@ -661,7 +665,7 @@ public final class DemoDevice extends Instrumentation {
     String shifted, moved, search, edgeDrop;
     List<String> beforeDrop, afterDrop;
     int shortSwipes;
-    boolean edgeTicks, nativeTicks, serviceToggles, survivesDestruction, survivesProcessKill;
+    boolean edgeTicks, nativeTicks, serviceToggles, survivesDestruction, survivesProcessKill, noticed;
     String mediaPicker = "", mediaPaused = "", mediaOpened = "", outputsOpen = "", outputsClosed = "";
     boolean screenshotTaken;
     final StringBuffer pressed = new StringBuffer();   // what the song's session was asked to do, in order
@@ -1080,6 +1084,8 @@ public final class DemoDevice extends Instrumentation {
 
     /** A song plays: a media session of the runner's own. Edge swipes over Clock pause it and skip to the next. */
     void mediaScenes() {
+        NotificationManager notifications = getContext().getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel("song", "Song", NotificationManager.IMPORTANCE_LOW));
         MediaSession song = new MediaSession(getContext(), "demo song");
         try {
             song.setCallback(new MediaSession.Callback() {
@@ -1104,16 +1110,19 @@ public final class DemoDevice extends Instrumentation {
                     "com.android.documentsui.LauncherActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             song.setSessionActivity(PendingIntent.getActivity(getContext(), 0, player, PendingIntent.FLAG_IMMUTABLE));
             song.setActive(true);
+            notifications.notify(1, new Notification.Builder(getContext(), "song")
+                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setStyle(new Notification.MediaStyle().setMediaSession(song.getSessionToken())).build());
             clock();
             down(2190, 900);                               // in from the edge, left of the cards
             movePath(2150, 900, 2050, 885, 1900, 800, 1560, 712);
             pause(400);
             shot("edge-media");
             mediaPicker = pickerWindow();
-            movePath(1966, 712, 1820, 712);                // over next to play/pause
+            movePath(1820, 712, 1673, 712);                // over next to play/pause
             pause(400);
             shot("edge-media-press");
-            up(1820, 712);
+            up(1673, 712);
             until(3000, () -> pressed.indexOf("pause") >= 0);
             pause(400);
             down(2190, 900);                               // again, now paused
@@ -1121,23 +1130,23 @@ public final class DemoDevice extends Instrumentation {
             pause(400);
             shot("edge-media-paused");
             mediaPaused = pickerWindow();
-            movePath(1966, 712);                           // to next
+            movePath(1820, 712);                           // to next
             pause(300);
-            up(1966, 712);
+            up(1820, 712);
             until(3000, () -> pressed.indexOf("next") >= 0);
             pause(400);
             down(2190, 900);                               // again, to the cover: the player
-            movePath(2150, 900, 2050, 885, 1900, 800, 1560, 712, 1893, 580);
+            movePath(2150, 900, 2050, 885, 1900, 800, 1560, 712, 1746, 580);
             pause(400);
             shot("edge-media-open");
-            up(1893, 580);
+            up(1746, 580);
             untilShown("documentsui");
             mediaOpened = focus();
             down(2190, 900);                               // over the player: its output, on the card beside
-            movePath(2150, 900, 2050, 885, 1900, 800, 1673, 712);
+            movePath(2150, 900, 2050, 885, 1900, 800, 1966, 565);
             pause(400);
             shot("edge-output");
-            up(1673, 712);
+            up(1966, 565);
             untilLogged("edge: outputs for app.uchikado.demo", 600);
             shot("edge-outputs");
             outputsOpen = focus();
@@ -1145,17 +1154,24 @@ public final class DemoDevice extends Instrumentation {
             pause(600);
             outputsClosed = focus();
             int before = screenshots();
-            down(2190, 900);                               // a screenshot of the player, above the output card
-            movePath(2150, 900, 2050, 885, 1900, 800, 1673, 565);
+            down(2190, 900);                               // a screenshot of the player, below the output card
+            movePath(2150, 900, 2050, 885, 1900, 800, 1966, 712);
             pause(400);
             shot("edge-screenshot");
-            up(1673, 565);
+            up(1966, 712);
             screenshotTaken = until(5000, () -> screenshots() > before);
             pause(500);                                    // written out
             sh("cp \"$(ls -t /sdcard/Pictures/Screenshots/* /sdcard/DCIM/Screenshots/* 2>/dev/null | head -1)\" "
                     + STAGE + "/android-screenshot.png");   // what Android saved, for the page
             until(10000, () -> !sh("dumpsys window windows").contains("creenshot"));   // its preview gone
+            down(2190, 900);
+            movePath(2150, 900, 2050, 885, 1900, 800, 1560, 712);
+            pause(400);
+            notifications.cancel(1);                        // keep the paused session alive
+            untilLogged("edge: media notification removed", 200);
+            cancel(1560, 712);
         } finally {
+            notifications.cancel(1);
             song.release();
         }
     }
@@ -1220,6 +1236,28 @@ public final class DemoDevice extends Instrumentation {
         if (!survivesProcessKill)
             emit("after kill -9 (" + oldPid + " -> " + sh("pidof app.uchikado").trim() + "): freshProcess="
                     + freshProcess + ", no picker over Clock");
+
+        // Force stop, as in Settings, turns the service off for good. Home says so, and leads to where it is turned on.
+        clock();
+        boolean told, opened, quiet;
+        try {
+            sh("am force-stop app.uchikado");
+            sh("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
+            untilShown("uchikado.Launcher");
+            told = until(3000, () -> findButton(NOTICE) != null);
+            int[] at = told ? findButton(NOTICE) : null;
+            if (at != null) tap(at[0], at[1]);
+            opened = at != null && until(5000, () -> focus().contains("AccessibilitySettings"));
+        } finally {
+            enableBack();
+        }
+        sh("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
+        untilShown("uchikado.Launcher");
+        quiet = until(3000, () -> findButton(NOTICE) == null);
+        noticed = told && opened && quiet;
+        if (!noticed)
+            emit("after a force stop: notice on Home " + told + ", it opened Accessibility " + opened
+                    + ", gone with the service on " + quiet);
     }
 
     // ------------------------------------------------------------------------------------------ checks and the page
@@ -1284,7 +1322,7 @@ public final class DemoDevice extends Instrumentation {
         check("Back requests gesture dispatch only and receives no accessibility events", () ->
                 sh("cmd package query-services --components -a android.accessibilityservice.AccessibilityService"
                         + " -p app.uchikado").trim().equals("app.uchikado/.Back")
-                && found(sh("dumpsys accessibility"), "label=Uchikado back,.*capabilities=32, eventTypes=,"));
+                && found(sh("dumpsys accessibility"), "label=Uchikado,.*capabilities=32, eventTypes=,"));
         check("Open: two pages side by side", () -> log.contains("2 page(s), open"));
         check("Folded: one page on the cover screen", () -> log.contains("1 page(s), folded"));
         check("Home has no edge window at rest, on touch-down or after cancellation", () ->
@@ -1345,6 +1383,8 @@ public final class DemoDevice extends Instrumentation {
         check("Edge swipe: a long pull straight in is home", () ->
                 logLines.contains("edge: home") && has(homed, "uchikado.Launcher"));
         check("Sliding up and releasing on a recent app switches to it", () -> has(switched, "documentsui"));
+        check("Edge swipe: removing the notification hides the paused song in the open picker",
+                () -> logLines.contains("edge: media notification removed"));
         check("Edge swipe: the media card shows the cover, pauses the song, skips to the next and opens the player",
                 () ->
                 has(mediaPicker, "uchikado picker") && has(mediaPaused, "uchikado picker")
@@ -1373,6 +1413,8 @@ public final class DemoDevice extends Instrumentation {
                 survivesDestruction);
         check("Edge swipes recover after background process death without opening Home", () ->
                 survivesProcessKill);
+        check("After a force stop Home says that the service is off, and a tap opens Accessibility settings", () ->
+                noticed);
     }
 
     String page(String log, String crash) {

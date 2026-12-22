@@ -19,11 +19,13 @@ A minimal Android home screen for phones and foldables, built from the command l
 - **Picker Back and Home**. Pull straight left from the right edge. Release when the arrow appears for Back or pull farther until it becomes a house for Home.
 - **Predictive Back** works from the left edge. In supported apps you can preview the previous screen, ease back to cancel, or release to go back.
 
-Android needs the original swipe to animate another app. The *Uchikado back* accessibility service handles Back, Home and short taps on the edge. It receives no accessibility events and has no screenshot or window-content access.
+Android needs the original swipe to animate another app. The *Uchikado* accessibility service handles Back, Home and short taps on the edge. It receives no accessibility events and has no screenshot or window-content access.
 
 Home detects swipes directly, with no separate window along the edge. Over other apps, a transparent 22 dp touch area detects swipes. For short taps there, the accessibility service asks Android to repeat the tap once at the same position. This adds a small delay and some apps may ignore the tap. Disabling the service turns off edge swipes.
 
 To read recent apps, the picker needs two permissions only adb can grant. `install.sh` grants those and enables the Back service. The handle and the picker are that service's windows: they lie over the system bars too, apps like Settings and Files cannot hide them, and the handle ends above the keyboard.
+
+The picker shows a playing or paused session while its media notification is posted. `install.sh` enables notification access for *Uchikado media*. Android can deliver other non-conversation notifications too. The listener keeps only notification keys and media session tokens in memory. You can turn off notification access to hide the card.
 
 Uchikado requests visibility of all installed packages so it can load widgets from apps without a launcher icon, including the system Battery widget.
 

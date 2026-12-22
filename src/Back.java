@@ -3,8 +3,11 @@ package app.uchikado;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Path;
+import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
 
 /** Back, Home and short taps under the handle, and the owner of Edge's windows. No accessibility events or screen
@@ -12,6 +15,16 @@ import android.view.accessibility.AccessibilityEvent;
 public class Back extends AccessibilityService {
     static Back on;   // connected: turned on in Settings
     static Edge edge;   // one per process: works even before Launcher opens
+
+    /** On in Settings, though Android may still be connecting it. Force stop turns it off for good. */
+    static boolean allowed(Context c) {
+        String services = Settings.Secure.getString(c.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (services == null) return false;
+        ComponentName back = new ComponentName(c, Back.class);
+        for (String s : services.split(":")) if (back.equals(ComponentName.unflattenFromString(s))) return true;
+        return false;
+    }
 
     @Override protected void onServiceConnected() {
         AccessibilityServiceInfo info = getServiceInfo();

@@ -3,7 +3,7 @@
 # Android creates these by the names in AndroidManifest.xml.
 -keep public class app.uchikado.Launcher { public <init>(); }
 -keep public class app.uchikado.Back { public <init>(); }
--keep public class app.uchikado.Media { public <init>(); }
+-keep public class app.uchikado.MediaNotifications { public <init>(); }
 
 # Names and line numbers stay, so a stack trace reads like the source.
 -dontobfuscate

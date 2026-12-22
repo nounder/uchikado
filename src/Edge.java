@@ -163,6 +163,9 @@ class Edge {
 
     boolean wanted() { return prefs.getBoolean("edge", true); }
 
+    /** Edge swipes are turned on, but the service they need is not: only the user can turn it on again. */
+    boolean needsService() { return wanted() && Back.on == null && !Back.allowed(app); }
+
     /** The launcher's screen, or the default one without it. */
     Display target() {
         Display d = home != null ? home.getDisplay() : null;
@@ -172,6 +175,7 @@ class Edge {
     void update() {
         Back service = Back.on;
         enabled = wanted() && service != null;
+        if (home != null) home.notice.setVisibility(needsService() ? View.VISIBLE : View.GONE);
         if (!enabled) {
             remove();
             return;
@@ -271,11 +275,13 @@ class Edge {
     }
 
     void toggle() {
-        boolean on = !enabled;
-        prefs.edit().putBoolean("edge", on).apply();
-        if (on && Back.on == null) start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        prefs.edit().putBoolean("edge", !wanted()).apply();
+        if (needsService()) openServices();
         update();
     }
+
+    /** Settings → Accessibility, which lists the service. Its own page is for system apps only. */
+    void openServices() { start(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
 
     /** Back in the app on screen, through our accessibility service. Off: Settings → Accessibility, to turn it on. */
     void goBack() {
@@ -353,7 +359,26 @@ class Edge {
     void prefetch() {
         if (!enabled || (fetching != null && !fetching.isDone())) return;
         List<Launcher.App> catalog = sorted;
-        fetching = reader.submit(() -> new Seen(recent(catalog), Media.now(app)));
+        var tokens = MediaNotifications.tokens;
+        fetching = reader.submit(() -> new Seen(recent(catalog), Media.now(app, tokens)));
+    }
+
+    /** Invalidate even a completed prefetch: the finger may not have moved yet. */
+    void mediaChanged() {
+        if (fetching != null) fetching.cancel(false);
+        fetching = null;
+        if (playing != null && !MediaNotifications.tokens.contains(playing.controller().getSessionToken())) {
+            playing = null;
+            if (picker != null) {
+                picker.arrived(recents, null);
+                Log.i("uchikado", "edge: media notification removed");
+            }
+        }
+        if (picker != null && enabled) {
+            prefetch();
+            Future<Seen> reading = fetching;
+            reader.execute(() -> app.getMainExecutor().execute(() -> arrived(reading)));
+        }
     }
 
     void read(Seen seen) {

@@ -10,19 +10,19 @@ import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Process;
-import android.service.notification.NotificationListenerService;
 import android.util.Log;
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 
-/** The picker's media controls. Android shows the apps' media sessions only to a notification listener, so this is one,
- * in name only: its manifest entry turns off every type of notification, and it reads none. */
-public class Media extends NotificationListenerService {
+/** The picker's media controls. */
+final class Media {
     /** One app's media session: what plays, or what was playing and is paused. art: its cover, square, or null. */
     record Playing(MediaController controller, String title, String artist, Bitmap art, boolean playing,
             boolean next) {
@@ -62,17 +62,19 @@ public class Media extends NotificationListenerService {
     }
 
     /**
-     * The session Android lists first that is playing, else the first that is paused. Null if there is none, or if
+     * Among sessions with notifications, prefer the first playing one, then the first paused one. Null if none, or if
      * Uchikado is not allowed to see them (install.sh allows it). Some binder calls, and the artwork may come along
      * with the metadata: off the main thread.
      */
-    static Playing now(Context c) {
+    static Playing now(Context c, Set<MediaSession.Token> tokens) {
+        if (tokens.isEmpty()) return null;
         try {
             List<MediaController> sessions = c.getSystemService(MediaSessionManager.class)
-                    .getActiveSessions(new ComponentName(c, Media.class));
+                    .getActiveSessions(new ComponentName(c, MediaNotifications.class));
             MediaController paused = null;
             PlaybackState pausedState = null;
             for (MediaController m : sessions) {
+                if (!tokens.contains(m.getSessionToken())) continue;
                 PlaybackState s = m.getPlaybackState();
                 if (s == null) continue;
                 if (s.isActive()) return playing(c, m, s, true);

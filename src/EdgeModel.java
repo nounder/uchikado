@@ -134,10 +134,8 @@ public final class EdgeModel {
      * Where the picker's icons rest, in screen pixels. Recent apps go up from the navigation row, at the right
      * edge, skipping those already on the first home page, until the top is reached. Below the row: the first home
      * page, only the rows and columns from its first app to its last, shrunk to fit; left out if that makes the
-     * icons too small. The media card takes 2×2 cells above the row, beside the recents, its buttons level with the
-     * first recent app; left out if it would reach the top. The output card: the cell left of its buttons, if there
-     * is one, the screenshot card above it. Without the media card, the screenshot card is beside the first recent
-     * app.
+     * icons too small. Screenshot stays beside the first recent app, with output directly above it.
+     * The 2×2 media card sits to their left when there is room.
      *
      * bounds: the picker's window. bar: the system bar and cutout insets. anchorY: where the thumb came in.
      * row: half the height of the navigation row. cell: the full-size pitch. margin8, minPitch30, glowPad200: 8, 30
@@ -184,28 +182,29 @@ public final class EdgeModel {
             if (homeOccupiedPage0[s]) slots.add(new PickerSlot(s, HOME, cx - (c1 - s % cols) * pitch,
                     cy + row + (s / cols - r0 + .5f) * pitch, pitch));
         }
-        // Over the second and third home columns from the right, beside the recents.
+        // Size the screenshot column independently of whether a player is present.
         float mediaLeft = 0, mediaTop = 0, mediaRight = 0, mediaBottom = 0, cardLeft = cx;
-        float mp = Math.min(cell, (cx - cell / 2 - left) / 2);
-        boolean card = (buttons & (1 << PLAY_PAUSE | 1 << NEXT)) != 0, shot = (buttons & 1 << SCREENSHOT) != 0;
-        if (card && mp >= minPitch30 && cy - row - 2 * mp >= top) {
-            mediaRight = cx - cell / 2;
+        float right = cx - cell / 2, cardBottom = cy - row, width = right - left;
+        boolean shot = (buttons & 1 << SCREENSHOT) != 0;
+        boolean output = (buttons & 1 << OUTPUT) != 0 && width >= 3 * minPitch30;
+        boolean column = shot || output;
+        float mp = Math.min(cell, width / (column && width >= 3 * minPitch30 ? 3 : 2));
+        if (shot && mp >= minPitch30 && cardBottom - mp >= top) {
+            cardLeft = right - mp;
+            slots.add(new PickerSlot(SCREENSHOT, TOOL, right - mp / 2, cardBottom - mp / 2, mp));
+        }
+        boolean card = (buttons & (1 << PLAY_PAUSE | 1 << NEXT)) != 0;
+        if (card && mp >= minPitch30 && (!column || width >= 3 * minPitch30) && cardBottom - 2 * mp >= top) {
+            mediaRight = column ? right - mp : right;
             mediaLeft = mediaRight - 2 * mp;
-            mediaBottom = cy - row;
+            mediaBottom = cardBottom;
             mediaTop = mediaBottom - 2 * mp;
             for (int b = PLAY_PAUSE; b <= NEXT; b++)
                 if ((buttons & 1 << b) != 0)
                     slots.add(new PickerSlot(b, MEDIA, mediaLeft + (b + .5f) * mp, mediaBottom - mp / 2, mp));
             cardLeft = mediaLeft;
-            if ((buttons & 1 << OUTPUT) != 0 && mediaLeft - mp >= left) {
-                cardLeft = mediaLeft - mp;
-                slots.add(new PickerSlot(OUTPUT, MEDIA, cardLeft + mp / 2, mediaBottom - mp / 2, mp));
-                if (shot) slots.add(new PickerSlot(SCREENSHOT, TOOL, cardLeft + mp / 2, mediaTop + mp / 2, mp));
-            }
+            if (output) slots.add(new PickerSlot(OUTPUT, MEDIA, right - mp / 2, mediaTop + mp / 2, mp));
             slots.add(new PickerSlot(OPEN, MEDIA, mediaLeft + mp, mediaTop + mp, 2 * mp));
-        } else if (shot && mp >= minPitch30 && cy - row - mp >= top) {
-            cardLeft = cx - cell / 2 - mp;
-            slots.add(new PickerSlot(SCREENSHOT, TOOL, cardLeft + mp / 2, cy - row - mp / 2, mp));
         }
         // Keep the tint strongest behind the picker icons.
         float gridLeft = fits && r1 >= 0 ? cx - (c1 - c0 + .5f) * pitch : cx;

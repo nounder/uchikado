@@ -1106,22 +1106,22 @@ public final class Test {
         suite("edge: layout, the output card", () -> {
             int all = 1 << EdgeModel.PLAY_PAUSE | 1 << EdgeModel.NEXT | 1 << EdgeModel.OUTPUT;
             PickerPlan p = media(1080, 1200, apps(7, 13), all);
-            // A cell of its own, left of the media card's buttons and level with them. The media card stays.
-            eq(List.of(new PickerSlot(EdgeModel.PLAY_PAUSE, EdgeModel.MEDIA, 972 - 2 * 168, 984, 168),
-                    new PickerSlot(EdgeModel.NEXT, EdgeModel.MEDIA, 972 - 168, 984, 168),
-                    new PickerSlot(EdgeModel.OUTPUT, EdgeModel.MEDIA, 972 - 3 * 168, 984, 168),
-                    new PickerSlot(EdgeModel.OPEN, EdgeModel.MEDIA, 972 - 1.5f * 168, 984 - 84, 336)), mediaSlots(p));
-            near(972 - 2.5f * 168, p.mediaLeft());
+            // Output sits to the right of the cover, above the screenshot position.
+            eq(List.of(new PickerSlot(EdgeModel.PLAY_PAUSE, EdgeModel.MEDIA, 972 - 3 * 168, 984, 168),
+                    new PickerSlot(EdgeModel.NEXT, EdgeModel.MEDIA, 972 - 2 * 168, 984, 168),
+                    new PickerSlot(EdgeModel.OUTPUT, EdgeModel.MEDIA, 972 - 168, 816, 168),
+                    new PickerSlot(EdgeModel.OPEN, EdgeModel.MEDIA, 972 - 2.5f * 168, 984 - 84, 336)), mediaSlots(p));
+            near(972 - 3.5f * 168, p.mediaLeft());
             near(1200 - 132 - 2 * 168, p.mediaTop());
             List<PickerSlot> s = p.slots();
-            int play = s.size() - 4, output = s.size() - 2;
-            eq(output, EdgeModel.hitSlot(s, p.cx(), 972 - 3 * 168, 984));
-            eq(output, EdgeModel.hitSlot(s, p.cx(), 972 - 3.5f * 168, 984 - 84));   // its top left corner
-            eq(play, EdgeModel.hitSlot(s, p.cx(), 972 - 2.5f * 168, 984));          // the border with play: play's
-            eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 3 * 168, 984 - 85));          // nothing above it
+            int output = s.size() - 2;
+            eq(output, EdgeModel.hitSlot(s, p.cx(), 972 - 168, 816));
+            eq(output, EdgeModel.hitSlot(s, p.cx(), 972 - 1.5f * 168, 732));
+            eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 168, 984));
+            eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 168, 731));
             eq(-1, EdgeModel.hitSlot(s, p.cx(), 972 - 3.5f * 168 - 1, 984));
             near(2292 - 3.5f * 168 - 600, media(2400, 1200, apps(), all).glowTo());   // the tint reaches past it
-            // Without room left of the media card: the media card alone.
+            // Without room for a third column: the media card alone.
             eq(List.of(EdgeModel.PLAY_PAUSE, EdgeModel.NEXT, EdgeModel.OPEN),
                     mediaSlots(media(400, 1200, apps(), all)).stream().map(PickerSlot::sourceIndex).toList());
         });
@@ -1129,11 +1129,11 @@ public final class Test {
         suite("edge: layout, the screenshot card", () -> {
             int shot = 1 << EdgeModel.SCREENSHOT, all = 1 << EdgeModel.PLAY_PAUSE | 1 << EdgeModel.NEXT
                     | 1 << EdgeModel.OUTPUT | shot;
-            // With media: above the output card, beside the media card's top row.
+            // With media: below output, beside the first recent app.
             PickerPlan p = media(1080, 1200, apps(7, 13), all);
             List<PickerSlot> tools = p.slots().stream().filter(t -> t.kind() == EdgeModel.TOOL).toList();
-            eq(List.of(new PickerSlot(EdgeModel.SCREENSHOT, EdgeModel.TOOL, 972 - 3 * 168, 732 + 84, 168)), tools);
-            eq(p.slots().indexOf(tools.get(0)), EdgeModel.hitSlot(p.slots(), p.cx(), 972 - 3 * 168, 732 + 84));
+            eq(List.of(new PickerSlot(EdgeModel.SCREENSHOT, EdgeModel.TOOL, 972 - 168, 984, 168)), tools);
+            eq(p.slots().indexOf(tools.get(0)), EdgeModel.hitSlot(p.slots(), p.cx(), 972 - 168, 984));
             eq(mediaSlots(media(1080, 1200, apps(7, 13), all & ~shot)), mediaSlots(p));   // the rest stays
             // Without media: beside the first recent app, level with it.
             PickerPlan alone = media(1080, 1200, apps(), shot);
@@ -1149,6 +1149,14 @@ public final class Test {
                     .map(PickerSlot::sourceIndex).toList());
             check(media(1080, 124 + 168 + 131, apps(), all).slots().stream()
                     .noneMatch(t -> t.kind() == EdgeModel.TOOL), "nor for it");
+            // A player arriving or disappearing cannot move or occlude Screenshot.
+            for (int width : new int[] {400, 480, 620, 1080, 2400}) {
+                PickerPlan off = media(width, 1200, apps(), shot);
+                PickerPlan on = media(width, 1200, apps(), all);
+                PickerSlot fixed = off.slots().stream().filter(t -> t.kind() == EdgeModel.TOOL).findFirst().orElseThrow();
+                eq(fixed, on.slots().get(EdgeModel.hitSlot(on.slots(), on.cx(), fixed.x(), fixed.y())));
+                if (on.hasMedia()) near(fixed.x() - fixed.pitch() / 2, on.mediaRight());
+            }
             // Without the bit: none.
             check(media(1080, 1200, apps(), 0).slots().stream().noneMatch(t -> t.kind() == EdgeModel.TOOL), "off");
         });
